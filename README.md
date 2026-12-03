@@ -1,12 +1,12 @@
 # dsh-git-multirepo
 
-See commits and uncommitted changes from several Git repositories in one DSH tab.
+在 DSH 里集中查看多个 Git 仓库的提交和未提交改动。
 
-English · [简体中文](https://github.com/drypeek/dsh-git-multirepo/blob/main/README-zh.md)
+简体中文 · [English](https://github.com/drypeek/dsh-git-multirepo/blob/main/README-en.md)
 
-If your workspace holds separate frontend, backend, or tooling repositories, the **Git log** tab brings their history onto one timeline. Each commit and changed file is labelled with its repository, so you can follow what changed without opening every folder.
+工作区里有前端、后端、工具几个独立仓库时，**Git仓库** 页签会把它们的历史放在同一条时间线上。每条提交和每个改动文件都标着所属仓库，不用来回切换目录。
 
-This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSeek project.
+这是 DeepSeek Harness（DSH）的第三方插件，不是 DeepSeek 官方项目。
 
 [![npm version](https://img.shields.io/npm/v/dsh-git-multirepo)](https://www.npmjs.com/package/dsh-git-multirepo)
 [![npm downloads](https://img.shields.io/npm/dm/dsh-git-multirepo)](https://www.npmjs.com/package/dsh-git-multirepo)
@@ -17,114 +17,116 @@ This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSee
 ![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.5%20--%200.2.x-blue)
 ![JavaScript](https://img.shields.io/badge/language-JavaScript-yellow)
 
-## Features
+## 功能
 
-- Switch between **Commit tree** (per-repository branch topology graph with stable lane colors, merge/branch curves and detail continuity) and **Timeline** (all repositories merged chronologically into one list).
-- Browse the current branch or all branches. In **Timeline** mode, incoming remote commits get their own section; in **Commit tree** mode, they stay inline inside the graph.
-- Filter by repository, date, commit message, author, short hash, or changed file name.
-- Scroll to the bottom of the history (or use **Load more**) to page through older commits; each repository can load up to 500 commits, and the commit graph extends as more arrive.
-- Check for uncommitted work and ahead/behind counts, and fetch updates for several repositories at once.
-- **Ask the AI about a commit.** Right-click a commit row and choose **Add to chat**; a short reference goes into the chat input. Add your question and send, and the agent can read the commit and its diff using the plugin's read-only tools.
+- 支持在**提交树**（按仓库分组并绘制带稳定分色、合并/分叉曲线及详情贯穿的分支拓扑树）与**时间线**（多仓库按时间混排）之间切换。
+- 查看当前分支或所有分支。时间线模式下远程新提交会单独分组列出；提交树模式下会直接融入拓扑图展示。
+- 「工作区改动」按仓库列出冲突、已暂存、未暂存和未跟踪的文件。点文件即可在右侧栏查看差异。
+- 展开提交可以看提交说明和改动文件，点文件名查看差异。
+- 按仓库、时间、提交信息、作者、短哈希或修改过的文件名筛选。
+- 滚到列表底部（或点「加载更多提交」）可以继续往前翻；每个仓库最多加载 500 条，提交树会随加载继续延伸。
+- 查看未提交改动和领先／落后远程的数量，也可以一次拉取多个仓库。
+- 让 AI 帮你读提交：在提交行上右键，选择「添加到对话」，再输入你的问题；Agent 可以用插件的只读工具查看对应提交和差异。
 
-## Installation
+## 安装
 
-You'll need DSH 0.2.1-rc.5 through 0.2.x, Git 2.36 or newer, and a Node.js 20+ runtime.
+需要 DSH 0.2.1-rc.5 到 0.2.x、Git 2.36 及以上，以及 Node.js 20+。
 
-Install from npm ([dsh-git-multirepo](https://www.npmjs.com/package/dsh-git-multirepo)). In the DSH desktop app, open **Plugins → Add plugin → Install a third-party plugin** and enter `dsh-git-multirepo`, or run:
+从 npm 安装（[dsh-git-multirepo](https://www.npmjs.com/package/dsh-git-multirepo)）。在 DSH 侧边栏打开 **插件 → 添加插件 → 安装第三方插件**，输入 `dsh-git-multirepo`；或者运行：
 
 ```sh
 dsh plugin --profile <profile> add dsh-git-multirepo
 ```
 
-The plugin is enabled by default. If you previously turned it off, enable it again on the Plugins page. Restart the desktop app after installing or updating; for the Web GUI, refresh the page. A **Git log** tab then appears next to **Chat** and **Trajectory** in a session.
+安装后插件默认启用。如果之前手动关过，到插件页重新打开即可。桌面版安装或升级后需要重启 DSH，Web 版刷新页面就行。打开一个会话后，**对话** 和 **轨迹** 旁边会出现 **GIT日志** 页签。
 
-Other ways to install:
+其他安装方式：
 
-- Use the prebuilt tarball from the latest GitHub Release:
+- 从最新 GitHub Release 安装预构建包：
   ```sh
   dsh plugin --profile <profile> add https://github.com/drypeek/dsh-git-multirepo/releases/latest/download/dsh-git-multirepo.tgz
   ```
-- Link a local checkout for development:
+- 本地目录，适合开发调试：
   ```sh
   git clone https://github.com/drypeek/dsh-git-multirepo.git
   dsh plugin --profile <profile> add "link:/absolute/path/to/dsh-git-multirepo"
   ```
 
-## Usage
+## 使用
 
-Open **Git log** to scan the current session's working directory. When you switch sessions, the tab switches to that session's directory too.
+打开 **GIT日志** 时，插件会扫描当前会话的工作目录。切换会话后，列表也会跟着切换。
 
-The tab has two views: **Commit history** and **Working tree changes**. The changes view groups files by repository as conflicted, staged, unstaged and untracked. Click a file to open its diff in the right sidebar; search matches file paths and repository names. This view is read-only—there is no staging, committing, or reverting.
+页签顶部有 **提交历史** 和 **工作区改动** 两个视图。工作区改动按仓库分组显示冲突、已暂存、未暂存和未跟踪的文件；点文件可以在右侧栏看差异，搜索框会同时匹配文件路径和仓库名。这个视图是只读的，不能暂存、提交或还原文件。
 
-In commit history, click a commit to expand its details, then click a filename to open that file's diff. Repository chips control which repositories appear; search and the date filter narrow the list.
+在提交历史里点一条提交可以展开详情，再点文件名查看差异。仓库标签用来控制哪些仓库出现在列表里，搜索框和时间选项用来缩小范围。
 
-The two update buttons do different things:
+两个更新按钮做的事不一样：
 
-| Button | What it does |
+| 按钮 | 作用 |
 | --- | --- |
-| Refresh | Re-reads local history, working-tree changes, and repository status. It does not contact a remote. |
-| Fetch | Runs `git fetch --all --prune` in the discovered repositories, then refreshes the list. When repositories are known, a confirmation dialog explains the repository count and read-only behavior before it starts. |
+| 刷新 | 重新读取本地的提交、工作区改动和仓库状态，不联系远程。 |
+| 拉取 | 对扫描到的仓库执行 `git fetch --all --prune`，然后刷新列表。有仓库时，会先用确认框说明仓库数量和只读行为。 |
 
-The confirmation is remembered per workspace for 10 minutes in the current page session. A reload asks again, and nothing is written to disk. A failed fetch also asks again next time. Results appear in a dismissible banner: successful fetches close after 3 seconds, while partial failures, timeouts and errors stay until you dismiss them. You can expand the banner to see per-repository details, including directories that were skipped because they are not repositories. A timeout is reported as a timeout, never as success, and the banner stays visible when you switch between the two views.
+确认结果只在当前页面、按工作区记住 10 分钟。刷新页面会重新询问，也不会写入磁盘；失败的拉取不会让下次跳过确认。拉取结果会显示在可关闭的横幅里：成功的话 3 秒后自动消失，部分失败、超时和错误会一直保留，直到你手动关闭。展开横幅还能看到每个仓库的详情，包括哪些目录因为不是仓库被跳过。超时会显示成超时，不会当成成功；在提交历史和工作区改动之间切换时，横幅也不会消失。
 
-The changes view only has **Refresh**; fetch and go-to-HEAD belong to commit history.
+工作区改动视图里只有 **刷新**；拉取和回到 HEAD 属于提交历史。
 
-Fetch does not run `git pull`, merge branches, or change working-tree files. Incoming commits are shown for inspection, and merging them is up to you.
+这里的「拉取」是 `git fetch`，不是 `git pull`。它不会合并分支，也不会改动工作区文件。远程提交出现在列表里之后，要不要合并仍然由你决定。
 
-The chat input is hidden while this tab is open. Switch back to **Chat** to type.
+这个页签打开时会隐藏底部的对话输入框，给列表多留一点空间。要接着聊天，切回 **对话** 就行。
 
-## Asking the AI about a commit
+## 让 AI 一起看提交
 
-Right-click a commit row and choose **Add to chat**, or press <kbd>Shift</kbd>+<kbd>F10</kbd> and choose it from the menu. The plugin inserts a short reference such as `[commit:web@a1b2c3d]` into the chat input; it does not send a message for you. Add your own question, add more commits if useful, then send. In the sent message each reference becomes a chip, and the agent can look up the repository, commit, and diff with the plugin's read-only tools.
+在提交行上右键，选择 **添加到对话**；也可以按 <kbd>Shift</kbd>+<kbd>F10</kbd> 打开菜单再选。插件会在输入框里插入一条类似 `[commit:web@a1b2c3d]` 的引用，但不会替你发送消息。补上自己的问题，需要的话再加几条提交，然后发送。发送后每条引用会变成行内胶囊，Agent 可以用插件的只读工具查看对应仓库、提交和差异。
 
-## Common questions
+## 常见问题
 
-### Why is a repository missing?
+### 为什么找不到某个仓库？
 
-Check the current session's working directory. By default, discovery scans four levels down and lists up to 100 repositories. It skips hidden directories and dependency/build directories such as `node_modules`, `bin`, `obj`, `dist`, and `target`. The view tells you when a scan limit is reached.
+先看看当前会话的工作目录对不对。插件默认向下扫描 4 层，最多列出 100 个仓库，会跳过隐藏目录，以及 `node_modules`、`bin`、`obj`、`dist`、`target` 这类目录。达到扫描上限时，界面会提示。
 
-### Why is older history missing?
+### 为什么看不到更早的提交？
 
-The list starts with the latest 40 commits per repository and has total count and size limits. For the full history, use `git log` in your terminal. Large commit lists, file lists, and diffs may be truncated or return an error; the view explains what happened.
+列表默认只读每个仓库最近 40 条提交，也有总量和大小限制。要看完整历史，可以在终端里用 `git log`。提交列表、文件列表或差异太大时，内容会被截断或直接报错，界面会说明原因。
 
-### What are the limits of the working tree changes view?
+### 「工作区改动」有哪些限制？
 
-- It is read-only: no staging, committing, reverting, or conflict resolution.
-- Renames show up as a deletion plus an addition; rename relationships are not shown.
-- Untracked directories are collapsed into one row instead of being expanded.
-- Conflicted files are listed but not rendered (no combined diff yet).
-- Untracked file previews are limited to 512 KB; binary files and symbolic links show status only.
-- Commit file-name search covers the loaded commit window and keeps at most 24 changed file names per commit.
+- 只读展示，不能暂存、提交、还原或解决冲突。
+- 重命名会显示成删除加新增，不显示改名关系。
+- 未跟踪的目录在列表里折叠成一行，暂时不会逐文件展开。
+- 冲突文件会列出来，但还不能渲染合并后的差异。
+- 未跟踪文件超过 512 KB 就不预览内容；二进制文件和符号链接只显示状态。
+- 提交文件名搜索覆盖当前已加载的提交窗口，每个提交最多保留 24 个改动文件名。
 
-### Why can't a linked worktree be read?
+### 用 `git worktree` 时提示读不了怎么办？
 
-If its main repository is outside the worktree's workspace, register the main repository as a DSH workspace too. Git metadata and object directories must be inside registered workspaces. Repositories that share objects through `objects/info/alternates` are not supported yet.
+如果主仓库在工作树所在的工作区外面，需要把主仓库也注册成 DSH 工作区。插件要求 Git 元数据和对象目录都在已注册的工作区内；目前也不支持通过 `objects/info/alternates` 共享对象的仓库。
 
-### What should I do about missing objects in a partial clone?
+### 部分克隆提示缺少对象怎么办？
 
-Commit and diff reads do not fetch missing objects automatically. Try **Fetch** first. If the objects are still missing, retrieve them in your terminal and reopen the diff.
+查看提交和差异时，插件不会自动联网补对象。先点 **拉取** 试试；如果还缺，就在终端里把对象取回来，再重新打开差异。
 
-## Security and privacy
+## 安全与隐私
 
-The plugin has no telemetry or analytics. Normal viewing reads local history; Git network transports are used only by **Fetch**. The plugin does not commit, push, or merge code.
+插件没有遥测或统计。日常查看只读本地记录；只有点 **拉取** 时才会用到 Git 的网络功能。插件不会提交、推送或合并代码。
 
-The working tree changes view uses read-only Git commands (`status`, `diff`, `config`, `rev-parse`). Untracked file previews read file contents directly, stay inside the repository, do not follow symbolic links, and stop at 512 KB per file.
+查看工作区改动只会运行只读的 Git 命令（`status`、`diff`、`config`、`rev-parse`）。预览未跟踪文件时会直接读文件内容，但读取范围限制在仓库内，不跟随符号链接，单个文件最多 512 KB。
 
-Fetch uses your existing SSH and Git credential configuration, and it may run programs configured by a repository. Use it only with repositories you trust. System and global Git configuration are treated as trusted user configuration too.
+拉取会使用你现有的 SSH 和 Git 凭据配置，也可能运行仓库自己配置的程序，所以只对可信的仓库使用。系统和全局 Git 配置同样视为你信任的配置。
 
-DSH handles route authentication, and repository paths are restricted to registered workspaces. See [SECURITY.md](https://github.com/drypeek/dsh-git-multirepo/blob/main/SECURITY.md) for the controls, limitations, and vulnerability reporting process.
+DSH 负责各接口的鉴权，仓库路径也限制在已注册的工作区内。具体防护、适用边界和漏洞反馈方式见 [SECURITY.md](https://github.com/drypeek/dsh-git-multirepo/blob/main/SECURITY.md)。
 
-## Development
+## 开发
 
-From the repository directory, run:
+在仓库目录中运行：
 
 ```sh
 npm run check
 npm test
 ```
 
-Tests use temporary repositories and local test programs and do not contact external remotes. Both checks also run automatically before `npm publish`.
+测试会使用临时仓库和本地测试程序，不会连接外部远程仓库。`npm publish` 前也会自动跑这两项检查。
 
-## License
+## 许可证
 
 [MIT](https://github.com/drypeek/dsh-git-multirepo/blob/main/LICENSE)

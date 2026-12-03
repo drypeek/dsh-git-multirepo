@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
 
     /** 中文文案。 */
     const zh = {
-      'view.label': 'GIT日志',
+      'view.label': 'Git仓库',
       title: '多仓库 Git 提交日志',
       'action.refresh': '刷新',
       'action.fetch': '拉取',
@@ -227,7 +227,7 @@ window.__ModuleLoader__.load({
 
     /** 英文文案。 */
     const en = {
-      'view.label': 'Git log',
+      'view.label': 'Git repos',
       title: 'Multi-repo Git commit log',
       'action.refresh': 'Refresh',
       'action.fetch': 'Fetch',
