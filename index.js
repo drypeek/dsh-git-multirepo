@@ -844,7 +844,7 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
     '-n',
     String(limit),
   ]
-  if (allBranches) logArgs.push('--all')
+  if (allBranches) logArgs.push('--branches', '--remotes')
   else logArgs.push('HEAD')
 
   // git status 的工作区内容转换可能执行仓库配置里的 filter driver，
@@ -892,6 +892,10 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
   }
 
   let effectiveLog = logResult
+  if (allBranches && !unborn && branch === 'HEAD') {
+    const detachedLog = await git([...logArgs, '--end-of-options', 'HEAD'], repo, { signal, ctx })
+    if (detachedLog.ok) effectiveLog = detachedLog
+  }
   const remoteOnly = new Set()
   if (!allBranches && upstreamRef !== '' && upstream !== null && upstream.behind > 0) {
     const extra = Math.min(upstream.behind, REMOTE_EXTRA_LIMIT)
@@ -1004,7 +1008,10 @@ async function collect(request) {
     for (const commit of detail.commits) commits.push(commit)
     delete detail.commits
   }
-  commits.sort((left, right) => commitTime(right) - commitTime(left))
+  // 单仓库直接保留 git log --date-order 的拓扑顺序；多仓库混排时按时间归并供时间线使用。
+  if (details.length > 1) {
+    commits.sort((left, right) => commitTime(right) - commitTime(left))
+  }
 
   const truncated = byteTruncated || commits.length > MAX_TOTAL_COMMITS
   if (commits.length > MAX_TOTAL_COMMITS) commits.length = MAX_TOTAL_COMMITS

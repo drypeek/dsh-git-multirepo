@@ -19,10 +19,8 @@ This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSee
 
 ## Features
 
-- Browse the current branch or all branches. In current-branch mode, incoming remote commits get their own section.
-- Open **Working tree changes** to see staged, unstaged, untracked and conflicted files from every repository, grouped by repository. Click a file to view its diff in the right sidebar.
-- Expand a commit to read its message and changed files, then click a file to open the diff.
-- In a single-repository workspace the history renders a commit graph, so branches, merges and separate lines of work are visible at a glance.
+- Switch between **Commit tree** (per-repository branch topology graph with stable lane colors, merge/branch curves and detail continuity) and **Timeline** (all repositories merged chronologically into one list).
+- Browse the current branch or all branches. In **Timeline** mode, incoming remote commits get their own section; in **Commit tree** mode, they stay inline inside the graph.
 - Filter by repository, date, commit message, author, short hash, or changed file name.
 - Scroll to the bottom of the history (or use **Load more**) to page through older commits; each repository can load up to 500 commits, and the commit graph extends as more arrive.
 - Check for uncommitted work and ahead/behind counts, and fetch updates for several repositories at once.

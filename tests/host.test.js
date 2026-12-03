@@ -883,3 +883,30 @@ test('workspace roots using Windows 8.3 short paths resolve like Git long paths'
   assert.equal(listing.status, 200)
   assert.equal(listing.data.repos.length, 0, 'a clean repository has no working-tree changes')
 })
+
+test('all-branches state includes branches and detached HEAD while excluding refs/agents and refs/stash', async () => {
+  const repo = fixture()
+  const tree = g(repo, ['rev-parse', 'HEAD^{tree}']).trim()
+
+  g(repo, ['checkout', '-q', '-b', 'feature'])
+  g(repo, ['commit', '--allow-empty', '-q', '-m', 'FEATURE COMMIT'])
+
+  // 制造游离 HEAD 提交，确保 --branches --remotes 下不会漏掉游离 HEAD。
+  g(repo, ['checkout', '-q', '--detach', 'HEAD'])
+  g(repo, ['commit', '--allow-empty', '-q', '-m', 'DETACHED HEAD COMMIT'])
+
+  // 写入隐藏的 DSH agent checkpoint 引用与 stash 引用，验证不会被 --all 误扫出来。
+  const agentCommit = g(repo, ['commit-tree', tree, '-m', 'Agent host session fake - turn 1']).trim()
+  g(repo, ['update-ref', 'refs/agents/fake-session', agentCommit])
+  const stashCommit = g(repo, ['commit-tree', tree, '-m', 'On feature: fake stash']).trim()
+  g(repo, ['update-ref', 'refs/stash', stashCommit])
+
+  const call = host([repo])
+  const state = await call('state', { root: repo, all: '1' })
+  assert.equal(state.status, 200)
+  const subjects = state.data.commits.map((commit) => commit.subject)
+  assert.ok(subjects.includes('FEATURE COMMIT'))
+  assert.ok(subjects.includes('DETACHED HEAD COMMIT'))
+  assert.ok(!subjects.includes('Agent host session fake - turn 1'), 'refs/agents must be excluded')
+  assert.ok(!subjects.includes('On feature: fake stash'), 'refs/stash must be excluded')
+})

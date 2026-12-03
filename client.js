@@ -31,6 +31,8 @@ window.__ModuleLoader__.load({
     }
     /** 视图模式（提交历史 / 工作区改动）的持久化键。 */
     const VIEW_MODE_KEY = 'dsh-git-multirepo:view-mode:v1'
+    /** 提交历史展示模式（按仓库提交树 / 跨仓时间线）的持久化键。 */
+    const HISTORY_LAYOUT_KEY = 'dsh-git-multirepo:history-layout:v1'
     /** 差异页签的实现标识。 */
     const DIFF_ID = 'git-multirepo-diff'
     /** 差异页签的 kind。 */
@@ -48,11 +50,11 @@ window.__ModuleLoader__.load({
       '#c15c5c', '#3a9bd9', '#b8a04a', '#8f6bc4',
     ]
     /** 提交树每列泳道的宽度（px）。 */
-    const GRAPH_LANE_WIDTH = 12
-    /** 提交树行高（px）；需与 .gm-row-graph 的高度一致，保证跨行连线连续。 */
+    const GRAPH_LANE_WIDTH = 14
+    /** 提交树核心 SVG 行高（px）；节点与分叉/汇聚曲线在此区域居中绘制。 */
     const GRAPH_ROW_HEIGHT = 42
     /** 提交树最多渲染的泳道数，避免极端分支数挤压提交信息。 */
-    const GRAPH_MAX_LANES = 14
+    const GRAPH_MAX_LANES = 20
     /** 确认拉取后的免确认窗口（毫秒）；fetch 只更新远程引用，不值得每次都打断。 */
     const FETCH_CONFIRM_TTL_MS = 10 * 60 * 1000
     /** 成功结果横幅的自动消失时间（毫秒）；失败结果保留到用户关闭或下一次拉取。 */
@@ -94,7 +96,7 @@ window.__ModuleLoader__.load({
       'branch.current': '当前分支',
       'branch.currentHint': '每个仓库只取当前检出分支的提交（git log）',
       'branch.all': '所有分支',
-      'branch.allHint': '包含所有本地与远程跟踪分支（git log --all）',
+      'branch.allHint': '包含所有本地与远程跟踪分支（git log --branches --remotes）',
       'state.loading': '正在读取仓库…',
       'state.empty': '该目录下没有找到 git 仓库。',
       'state.noWorkspace': '当前会话还没有工作目录。',
@@ -139,7 +141,16 @@ window.__ModuleLoader__.load({
       'diff.gap': '⋯ 省略 {count} 行未修改 ⋯',
       'badge.head': 'HEAD',
       'badge.headHint': '本地当前 HEAD 位置',
+      'badge.remote': '远程未合并',
       'badge.remoteHint': '只在远程分支上，本地尚未同步',
+      'layout.tree': '提交树',
+      'layout.timeline': '时间线',
+      'layout.hint': '切换提交历史展示模式',
+      'layout.treeHint': '按仓库分组并显示分支拓扑提交树',
+      'layout.timelineHint': '按时间混排所有仓库的提交',
+      'tree.repoCommits': '{count} 条提交',
+      'tree.dirty': '有改动',
+      'tree.dirtyHint': '查看该仓库的未提交改动',
       'action.gotoHead': '回到 HEAD',
       'action.gotoTop': '回到顶部',
       'action.gotoHeadMissing': '当前列表中找不到本地 HEAD 行（请点刷新，或检查取数是否被截断）',
@@ -245,7 +256,7 @@ window.__ModuleLoader__.load({
       'branch.current': 'Current branch',
       'branch.currentHint': 'Only commits on each repository current branch (git log)',
       'branch.all': 'All branches',
-      'branch.allHint': 'Include every local and remote-tracking branch (git log --all)',
+      'branch.allHint': 'Include every local and remote-tracking branch (git log --branches --remotes)',
       'state.loading': 'Reading repositories…',
       'state.empty': 'No git repository found under this directory.',
       'state.noWorkspace': 'This session has no working directory.',
@@ -290,7 +301,16 @@ window.__ModuleLoader__.load({
       'diff.gap': '⋯ {count} unchanged lines ⋯',
       'badge.head': 'HEAD',
       'badge.headHint': 'Current local HEAD',
+      'badge.remote': 'remote',
       'badge.remoteHint': 'Only on the remote branch; not synced locally yet',
+      'layout.tree': 'Commit tree',
+      'layout.timeline': 'Timeline',
+      'layout.hint': 'Switch commit history layout',
+      'layout.treeHint': 'Group commits by repository with a branch topology graph',
+      'layout.timelineHint': 'Merge commits from all repositories into one chronological timeline',
+      'tree.repoCommits': '{count} commits',
+      'tree.dirty': 'dirty',
+      'tree.dirtyHint': 'Inspect uncommitted changes in this repository',
       'action.gotoHead': 'Go to HEAD',
       'action.gotoTop': 'Back to top',
       'action.gotoHeadMissing': 'No local HEAD row in the current list (refresh or check truncation)',
@@ -368,12 +388,12 @@ window.__ModuleLoader__.load({
     /** 插件样式，随视图渲染。 */
     const STYLE = `
 .gm-root{height:100%;min-height:0;display:flex;flex-direction:column;position:relative;color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;box-sizing:border-box;background:var(--dsw-alias-bg-base)}
-.gm-toolbar{flex:none;position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;height:44px;padding:0 10px 0 20px;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
+.gm-toolbar{flex:none;position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 10px 4px 20px;flex-wrap:wrap;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
 .gm-heading{flex:none;display:flex;align-items:baseline;gap:10px;max-width:26%;overflow:hidden}
 .gm-heading-text{flex:none;font-size:14px;font-weight:600;white-space:nowrap}
 .gm-spacer{flex:auto;min-width:0}
 .gm-seg{flex:none;display:inline-flex;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-sm,4px);overflow:hidden;background:var(--dsw-alias-bg-layer-1)}
-.gm-seg button{border:0;background:0 0;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);padding:4px 11px;cursor:pointer;white-space:nowrap;transition:background .12s ease,color .12s ease}
+.gm-seg button{border:0;background:0 0;font:inherit;font-size:12px;color:var(--dsw-alias-label-secondary);padding:4px 9px;cursor:pointer;white-space:nowrap;transition:background .12s ease,color .12s ease}
 .gm-seg button+button{border-left:.5px solid var(--dsw-alias-border-l1)}
 .gm-seg button:hover{color:var(--dsw-alias-label-primary)}
 .gm-seg button[aria-pressed=true]{background:color-mix(in srgb,var(--dsw-alias-label-primary) 15%,transparent);color:var(--dsw-alias-label-primary);font-weight:600}
@@ -459,8 +479,31 @@ window.__ModuleLoader__.load({
 .gm-divider::before,.gm-divider::after{content:'';flex:auto;height:1px;background:currentColor;opacity:.3}
 .gm-row:focus-visible{box-shadow:inset 0 0 0 2px var(--dsw-alias-brand-primary)}
 .gm-row-open{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.16))}
-.gm-row-graph{height:42px;padding-top:0;padding-bottom:0;align-items:center}
-.gm-graph{flex:none;height:42px;display:flex;align-items:center;overflow:hidden}
+.gm-row-graph{min-height:42px;padding-top:0;padding-bottom:0;align-items:stretch}
+.gm-row-graph .gm-main{padding:4px 0;justify-content:center}
+.gm-graph{flex:none;position:relative;display:flex;flex-direction:column;align-items:stretch;align-self:stretch;overflow:hidden}
+.gm-graph-core{display:block;flex:none;width:100%;height:42px}
+.gm-graph-ext{position:relative;flex:1 1 0;min-height:0;width:100%;overflow:hidden;pointer-events:none}
+.gm-graph-ext-full{position:relative;flex:1 1 auto;width:100%;height:100%;overflow:hidden;pointer-events:none}
+.gm-graph-track{position:absolute;top:0;bottom:0;width:2px;border-radius:0}
+.gm-graph-continuation{flex:none;display:flex;flex-direction:column;align-items:stretch;align-self:stretch;overflow:hidden}
+.gm-detail-row{display:flex;align-items:stretch}
+.gm-detail-row-graph{padding:0 20px;gap:10px}
+.gm-detail-row-graph .gm-detail{flex:1;min-width:0;margin:0 0 10px}
+.gm-tree-list{padding:4px 0 24px}
+.gm-tree-repo{margin:8px 16px 6px;border:.5px solid var(--dsw-alias-border-l1);border-radius:6px;overflow:hidden;background:var(--dsw-alias-bg-base)}
+.gm-tree-head{display:flex;align-items:center;gap:8px;padding:7px 14px;cursor:pointer;outline:none;user-select:none;background:var(--dsw-alias-bg-layer-1);border-bottom:.5px solid var(--dsw-alias-border-l1)}
+.gm-tree-repo-collapsed .gm-tree-head{border-bottom:0}
+.gm-tree-head:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(128,128,128,.16))}
+.gm-tree-head:focus-visible{box-shadow:inset 0 0 0 2px var(--dsw-alias-brand-primary)}
+.gm-tree-name{flex:none;max-width:240px;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gm-tree-count{flex:none;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.gm-tree-dirty{flex:none;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);border-radius:3px;padding:0 6px;font:inherit;font-size:10px;line-height:1.5;cursor:pointer}
+.gm-tree-dirty:hover{background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 18%,transparent)}
+.gm-tree-body{padding:2px 0}
+.gm-tree-body .gm-row{padding-left:14px;padding-right:14px}
+.gm-tree-body .gm-detail-row-graph{padding-left:14px;padding-right:14px}
+.gm-tree-empty{padding:12px 14px;font-size:12px;color:var(--dsw-alias-label-secondary)}
 .gm-rail{flex:none;width:3px;border-radius:2px;align-self:stretch;margin:3px 0}
 .gm-main{flex:auto;min-width:0;display:flex;flex-direction:column;gap:1px}
 .gm-line1{display:flex;align-items:baseline;gap:8px;min-width:0}
@@ -1064,105 +1107,333 @@ window.__ModuleLoader__.load({
         .some((item) => item === 'HEAD' || item.startsWith('HEAD -> '))
     }
 
+    /* ==================== 1. 提交树拓扑与布局引擎 (纯数据) ==================== */
+
+    const GRAPH_HASH_PATTERN = /^[0-9a-f]{4,64}$/i
+
     /**
-     * 为按时间倒序排列的提交计算提交树泳道。
-     * 每个提交记录它所在泳道、行前/行后的泳道状态与父提交，渲染层据此画连线。
-     * @param {Array<{ hash?: string, parents?: string[] }>} commits 提交序列（新→旧）。
-     * @returns {{ rows: Array<{ lane: number, before: Array<string|null>, after: Array<string|null>, parents: string[] }>, maxLanes: number }}
+     * 规范化父提交哈希列表（去重并保留先后顺序）。
+     * @param {any} commit 提交对象。
+     * @returns {string[]} 小写父哈希列表。
      */
-    function computeCommitGraph(commits) {
-      const rows = []
-      const lanes = []
-      let maxLanes = 1
-      for (const commit of commits) {
-        const hash = typeof commit?.hash === 'string' ? commit.hash.toLowerCase() : ''
-        if (hash === '') continue
-        let lane = lanes.indexOf(hash)
-        if (lane === -1) {
-          lane = lanes.indexOf(null)
-          if (lane === -1) {
-            lane = lanes.length
-            lanes.push(null)
-          }
-        } else {
-          // 多个分支等待同一个提交时合并成一条泳道。
-          for (let index = lane + 1; index < lanes.length; index += 1) {
-            if (lanes[index] === hash) lanes[index] = null
-          }
-        }
-        const before = lanes.slice()
-        const parents = Array.isArray(commit.parents)
-          ? commit.parents.filter((parent) => typeof parent === 'string' && /^[0-9a-f]{4,64}$/i.test(parent)).map((parent) => parent.toLowerCase())
-          : []
-        lanes[lane] = parents.length > 0 ? parents[0] : null
-        for (const parent of parents.slice(1)) {
-          if (lanes.includes(parent)) continue
-          const free = lanes.indexOf(null)
-          if (free === -1) lanes.push(parent)
-          else lanes[free] = parent
-        }
-        while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop()
-        maxLanes = Math.max(maxLanes, before.length, lanes.length, lane + 1)
-        rows.push({ lane, before, after: lanes.slice(), parents })
+    function normalizeParents(commit) {
+      if (!Array.isArray(commit?.parents)) return []
+      const seen = new Set()
+      const parents = []
+      for (const raw of commit.parents) {
+        if (typeof raw !== 'string' || !GRAPH_HASH_PATTERN.test(raw)) continue
+        const normalized = raw.toLowerCase()
+        if (seen.has(normalized)) continue
+        seen.add(normalized)
+        parents.push(normalized)
       }
-      return { rows, maxLanes }
+      return parents
     }
 
     /**
-     * 渲染一行提交树：泳道竖线、提交节点与合并连线。
-     * @param {{ lane: number, before: Array<string|null>, after: Array<string|null>, parents: string[] }} row 行布局。
-     * @param {number} width SVG 宽度（px）。
-     * @param {number} laneCount 参与绘制的泳道数。
+     * 对单仓库提交窗口做稳定拓扑保序：保证任何已加载的子提交都出现在父提交之前，
+     * 同时尽量维持原有的时间/git-log 相对顺序。
+     * @param {Array<{ hash?: string, parents?: string[] }>} commits 同仓库提交列表。
+     * @returns {Array<{ hash?: string, parents?: string[] }>} 拓扑安全的提交列表。
      */
-    function renderCommitGraph(row, width, laneCount) {
-      const height = GRAPH_ROW_HEIGHT
-      const centerY = height / 2
-      const laneX = (index) => index * GRAPH_LANE_WIDTH + GRAPH_LANE_WIDTH / 2
-      const colorOf = (index) => PALETTE[index % PALETTE.length]
-      const nodes = []
-      const count = Math.max(Math.min(laneCount, GRAPH_MAX_LANES), row.lane + 1)
-      for (let index = 0; index < count; index += 1) {
-        const hasBefore = row.before[index] !== undefined && row.before[index] !== null
-        const hasAfter = row.after[index] !== undefined && row.after[index] !== null
-        const x = laneX(index)
-        const color = colorOf(index)
-        if (index === row.lane) {
-          if (hasBefore) {
-            nodes.push(h('path', { key: `in${index}`, d: `M ${x} 0 L ${x} ${centerY}`, stroke: color, strokeWidth: 2, fill: 'none' }))
+    function topoOrderCommits(commits) {
+      if (!Array.isArray(commits) || commits.length <= 1) return commits ?? []
+      const indexByHash = new Map()
+      const hashes = commits.map((commit, index) => {
+        const hash = typeof commit?.hash === 'string' ? commit.hash.toLowerCase() : ''
+        if (hash !== '' && !indexByHash.has(hash)) indexByHash.set(hash, index)
+        return hash
+      })
+
+      // 快速检查：绝大多数来自 git log --date-order 的单仓列表已经严格满足拓扑序。
+      let alreadyValid = true
+      for (let index = 0; index < commits.length && alreadyValid; index += 1) {
+        const parents = normalizeParents(commits[index])
+        for (const parent of parents) {
+          const parentIndex = indexByHash.get(parent)
+          if (parentIndex !== undefined && parentIndex <= index) {
+            alreadyValid = false
+            break
           }
-          nodes.push(
-            h('circle', { key: `node${index}`, cx: x, cy: centerY, r: 3.2, fill: color }),
-          )
-          if (hasAfter) {
-            nodes.push(h('path', { key: `out${index}`, d: `M ${x} ${centerY} L ${x} ${height}`, stroke: color, strokeWidth: 2, fill: 'none' }))
-          }
-        } else if (hasBefore && hasAfter) {
-          nodes.push(h('path', { key: `line${index}`, d: `M ${x} 0 L ${x} ${height}`, stroke: color, strokeWidth: 2, fill: 'none' }))
-        } else if (hasBefore) {
-          // 泳道在这一行结束（例如分支的根提交），画到节点高度后收住。
-          nodes.push(h('path', { key: `end${index}`, d: `M ${x} 0 L ${x} ${centerY}`, stroke: color, strokeWidth: 2, fill: 'none', opacity: 0.6 }))
-        } else if (hasAfter) {
-          nodes.push(h('path', { key: `start${index}`, d: `M ${x} ${centerY} L ${x} ${height}`, stroke: color, strokeWidth: 2, fill: 'none' }))
         }
       }
-      // 合并提交的额外父提交：从节点画一条曲线落到新的泳道，向下继续。
-      for (const parent of row.parents.slice(1)) {
-        const target = row.after.indexOf(parent)
-        if (target === -1 || target === row.lane || target >= GRAPH_MAX_LANES) continue
-        const x1 = laneX(row.lane)
-        const x2 = laneX(target)
-        nodes.push(
-          h('path', {
-            key: `merge${target}`,
-            d: `M ${x1} ${centerY + 3} C ${x1} ${centerY + 12} ${x2} ${height - 8} ${x2} ${height}`,
-            stroke: colorOf(target),
-            strokeWidth: 2,
-            fill: 'none',
-            opacity: 0.9,
-          }),
-        )
+      if (alreadyValid) return commits
+
+      const inDegree = new Array(commits.length).fill(0)
+      const parentIndicesList = new Array(commits.length)
+      for (let index = 0; index < commits.length; index += 1) {
+        const parents = normalizeParents(commits[index])
+        const targets = []
+        for (const parent of parents) {
+          const parentIndex = indexByHash.get(parent)
+          if (parentIndex !== undefined && parentIndex !== index) {
+            targets.push(parentIndex)
+            inDegree[parentIndex] += 1
+          }
+        }
+        parentIndicesList[index] = targets
       }
-      return h('svg', { width, height, viewBox: `0 0 ${width} ${height}`, 'aria-hidden': 'true', focusable: 'false' }, nodes)
+
+      const ready = []
+      for (let index = 0; index < commits.length; index += 1) {
+        if (inDegree[index] === 0) ready.push(index)
+      }
+      const ordered = []
+      const emitted = new Array(commits.length).fill(false)
+      while (ready.length > 0) {
+        // 取原始下标最靠前的就绪提交，最大程度保留原有顺序。
+        let bestPos = 0
+        for (let pos = 1; pos < ready.length; pos += 1) {
+          if (ready[pos] < ready[bestPos]) bestPos = pos
+        }
+        const current = ready[bestPos]
+        ready.splice(bestPos, 1)
+        if (emitted[current]) continue
+        emitted[current] = true
+        ordered.push(commits[current])
+        for (const parentIndex of parentIndicesList[current]) {
+          inDegree[parentIndex] -= 1
+          if (inDegree[parentIndex] === 0 && !emitted[parentIndex]) ready.push(parentIndex)
+        }
+      }
+      // 异常数据存在环时按原序兜底，不丢失任何提交。
+      if (ordered.length < commits.length) {
+        for (let index = 0; index < commits.length; index += 1) {
+          if (!emitted[index]) ordered.push(commits[index])
+        }
+      }
+      return ordered
+    }
+
+    /**
+     * 为新分叉挑选一条尽量不与相邻活跃泳道撞色的颜色下标。
+     * @param {Array<{ colorIndex: number } | null>} lanes 当前活跃泳道。
+     * @param {number} targetLane 新泳道下标。
+     * @param {number} [avoidColor] 需要避开的颜色（例如分叉来源主线色）。
+     */
+    function pickTrackColor(lanes, targetLane, avoidColor = -1) {
+      const neighborColors = new Set()
+      if (avoidColor >= 0) neighborColors.add(avoidColor)
+      for (const offset of [-1, 1]) {
+        const neighbor = lanes[targetLane + offset]
+        if (neighbor !== null && neighbor !== undefined) neighborColors.add(neighbor.colorIndex)
+      }
+      const usedCount = new Array(PALETTE.length).fill(0)
+      for (const slot of lanes) {
+        if (slot !== null && slot !== undefined) usedCount[slot.colorIndex % PALETTE.length] += 1
+      }
+      let bestColor = (targetLane + 1) % PALETTE.length
+      let bestScore = Infinity
+      for (let index = 0; index < PALETTE.length; index += 1) {
+        const colorIndex = (targetLane + index) % PALETTE.length
+        const score = usedCount[colorIndex] * 10 + (neighborColors.has(colorIndex) ? 100 : 0)
+        if (score < bestScore) {
+          bestScore = score
+          bestColor = colorIndex
+          if (score === 0) break
+        }
+      }
+      return bestColor
+    }
+
+    /**
+     * 找一个尽量与刚汇聚线不冲突的空闲列，用于分配新分支出口。
+     * @param {Array<any>} lanes 当前泳道列表。
+     * @param {Set<number>} avoidIncoming 本行已有顶部来线的空闲槽位。
+     * @param {number} minLane 首选最低列号。
+     */
+    function findFreeLane(lanes, avoidIncoming, minLane = 0) {
+      for (let index = minLane; index < lanes.length; index += 1) {
+        if (lanes[index] === null && !avoidIncoming.has(index)) return index
+      }
+      for (let index = 0; index < minLane; index += 1) {
+        if (lanes[index] === null && !avoidIncoming.has(index)) return index
+      }
+      for (let index = 0; index < lanes.length; index += 1) {
+        if (lanes[index] === null) return index
+      }
+      return lanes.length
+    }
+
+    /**
+     * 基于边模型计算单仓库提交树布局：
+     * - 颜色绑定逻辑轨道而非物理列，分支换列不断色；
+     * - 先提取纯直通边，再释放汇聚槽并分配出边，杜绝槽位复用误连；
+     * - 识别超出当前加载窗口的父提交，用短虚线收尾并立刻释放列空间。
+     * @param {Array<{ hash?: string, parents?: string[] }>} commits 拓扑有序提交列表。
+     * @returns {{ rows: Array<any>, maxLanes: number, indexByHash: Map<string, number> }}
+     */
+    function buildCommitGraph(commits) {
+      const ordered = topoOrderCommits(commits)
+      const loadedHashes = new Set()
+      const indexByHash = new Map()
+      for (let index = 0; index < ordered.length; index += 1) {
+        const hash = typeof ordered[index]?.hash === 'string' ? ordered[index].hash.toLowerCase() : ''
+        if (hash === '') continue
+        loadedHashes.add(hash)
+        if (!indexByHash.has(hash)) indexByHash.set(hash, index)
+      }
+
+      const rows = []
+      const lanes = []
+      let nextTrackId = 1
+      let maxLanes = 1
+
+      for (const commit of ordered) {
+        const hash = typeof commit?.hash === 'string' ? commit.hash.toLowerCase() : ''
+        if (hash === '') continue
+
+        const matching = []
+        for (let index = 0; index < lanes.length; index += 1) {
+          if (lanes[index]?.hash === hash) matching.push(index)
+        }
+
+        let nodeLane
+        let nodeTrack
+        let hasNodeTop = false
+        const incoming = []
+        const justMergedFrom = new Set()
+
+        if (matching.length > 0) {
+          nodeLane = matching[0]
+          nodeTrack = lanes[nodeLane]
+          hasNodeTop = true
+          for (const fromLane of matching.slice(1)) {
+            const track = lanes[fromLane]
+            incoming.push({ fromLane, toLane: nodeLane, colorIndex: track.colorIndex })
+            lanes[fromLane] = null
+            justMergedFrom.add(fromLane)
+          }
+        } else {
+          nodeLane = findFreeLane(lanes, justMergedFrom, 0)
+          const colorIndex = pickTrackColor(lanes, nodeLane)
+          nodeTrack = { hash, trackId: nextTrackId++, colorIndex }
+          if (nodeLane >= lanes.length) lanes.push(nodeTrack)
+          else lanes[nodeLane] = nodeTrack
+        }
+
+        // 必须在分配 parents 之前统计纯直通线，避免刚清空的槽位被新分支复用成“直通误连”。
+        const passThrough = []
+        for (let index = 0; index < lanes.length; index += 1) {
+          if (index === nodeLane) continue
+          const slot = lanes[index]
+          if (slot !== null && slot !== undefined) {
+            passThrough.push({ lane: index, colorIndex: slot.colorIndex })
+          }
+        }
+
+        const topLanes = passThrough.slice()
+        if (hasNodeTop) topLanes.push({ lane: nodeLane, colorIndex: nodeTrack.colorIndex })
+        for (const edge of incoming) {
+          topLanes.push({ lane: edge.fromLane, colorIndex: edge.colorIndex })
+        }
+
+        const parents = normalizeParents(commit)
+        const outgoing = []
+
+        if (parents.length === 0) {
+          lanes[nodeLane] = null
+        } else {
+          const firstParent = parents[0]
+          if (!loadedHashes.has(firstParent)) {
+            lanes[nodeLane] = null
+            outgoing.push({
+              fromLane: nodeLane,
+              toLane: nodeLane,
+              colorIndex: nodeTrack.colorIndex,
+              missingParent: true,
+            })
+          } else {
+            const existing = lanes.findIndex((slot, index) => index !== nodeLane && slot?.hash === firstParent)
+            if (existing !== -1) {
+              // 主干/目标父提交已在另一列直通下来：当前线优雅弯回该列并释放自身。
+              lanes[nodeLane] = null
+              outgoing.push({
+                fromLane: nodeLane,
+                toLane: existing,
+                colorIndex: nodeTrack.colorIndex,
+                missingParent: false,
+              })
+            } else {
+              lanes[nodeLane] = { hash: firstParent, trackId: nodeTrack.trackId, colorIndex: nodeTrack.colorIndex }
+              outgoing.push({
+                fromLane: nodeLane,
+                toLane: nodeLane,
+                colorIndex: nodeTrack.colorIndex,
+                missingParent: false,
+              })
+            }
+          }
+
+          for (const extraParent of parents.slice(1)) {
+            if (!loadedHashes.has(extraParent)) {
+              const stubLane = Math.min(findFreeLane(lanes, justMergedFrom, nodeLane + 1), GRAPH_MAX_LANES - 1)
+              const stubColor = pickTrackColor(lanes, stubLane, nodeTrack.colorIndex)
+              outgoing.push({
+                fromLane: nodeLane,
+                toLane: stubLane === nodeLane ? nodeLane : stubLane,
+                colorIndex: stubColor,
+                missingParent: true,
+              })
+              continue
+            }
+            const existing = lanes.findIndex((slot) => slot?.hash === extraParent)
+            if (existing !== -1) {
+              if (existing !== nodeLane) {
+                outgoing.push({
+                  fromLane: nodeLane,
+                  toLane: existing,
+                  colorIndex: lanes[existing].colorIndex,
+                  missingParent: false,
+                })
+              }
+              continue
+            }
+            const targetLane = findFreeLane(lanes, justMergedFrom, nodeLane + 1)
+            const branchColor = pickTrackColor(lanes, targetLane, nodeTrack.colorIndex)
+            const branchTrack = { hash: extraParent, trackId: nextTrackId++, colorIndex: branchColor }
+            if (targetLane >= lanes.length) lanes.push(branchTrack)
+            else lanes[targetLane] = branchTrack
+            outgoing.push({
+              fromLane: nodeLane,
+              toLane: targetLane,
+              colorIndex: branchColor,
+              missingParent: false,
+            })
+          }
+        }
+
+        while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop()
+
+        const afterLanes = []
+        for (let index = 0; index < lanes.length; index += 1) {
+          const slot = lanes[index]
+          if (slot !== null && slot !== undefined) {
+            afterLanes.push({ lane: index, colorIndex: slot.colorIndex })
+          }
+        }
+
+        let rowMaxLane = nodeLane + 1
+        for (const item of topLanes) rowMaxLane = Math.max(rowMaxLane, item.lane + 1)
+        for (const item of afterLanes) rowMaxLane = Math.max(rowMaxLane, item.lane + 1)
+        for (const edge of outgoing) rowMaxLane = Math.max(rowMaxLane, edge.toLane + 1)
+        maxLanes = Math.max(maxLanes, rowMaxLane)
+
+        rows.push({
+          hash,
+          nodeLane,
+          nodeColorIndex: nodeTrack.colorIndex,
+          hasNodeTop,
+          passThrough,
+          incoming,
+          outgoing,
+          topLanes,
+          afterLanes,
+          parents,
+        })
+      }
+
+      return { rows, maxLanes, indexByHash }
     }
 
     /**
@@ -1179,6 +1450,22 @@ window.__ModuleLoader__.load({
         // 隐私模式读不到本地存储时使用默认模式。
       }
       return 'history'
+    }
+
+    /**
+     * 读取持久化的历史展示布局；非法值（含存储不可用）默认「提交树」。
+     * @returns {'tree' | 'timeline'} 历史展示模式。
+     */
+    function readHistoryLayout() {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const raw = localStorage.getItem(HISTORY_LAYOUT_KEY)
+          if (raw === 'tree' || raw === 'timeline') return raw
+        }
+      } catch {
+        // 隐私模式读不到本地存储时使用默认模式。
+      }
+      return 'tree'
     }
 
     /** 差异页签参数持久化键：DSH 只持久化页签的 contentId/title，不持久化 navigation.params。 */
@@ -1508,6 +1795,1437 @@ window.__ModuleLoader__.load({
       return h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name)
     }
 
+    /* ==================== 2. 独立界面绘制层 (Pure UI Renderers) ==================== */
+
+    /**
+     * 绘制自适应高度的垂直轨道层：用于行高大于 42px 时的上下补齐，
+     * 以及提交详情展开时在详情左侧继续延伸提交树。
+     */
+    function renderGraphTrackLayer(lanes, maxVisibleLanes, className, keyPrefix) {
+      const tracks = []
+      if (Array.isArray(lanes)) {
+        for (const item of lanes) {
+          if (item.lane >= maxVisibleLanes) continue
+          const x = item.lane * GRAPH_LANE_WIDTH + GRAPH_LANE_WIDTH / 2
+          const color = PALETTE[item.colorIndex % PALETTE.length]
+          tracks.push(
+            h('span', {
+              key: `${keyPrefix}-t-${item.lane}`,
+              className: 'gm-graph-track',
+              style: { left: `${x - 1}px`, background: color },
+            }),
+          )
+        }
+      }
+      return h('span', { key: keyPrefix, className, 'aria-hidden': 'true' }, tracks)
+    }
+
+    /**
+     * 绘制一行提交树节点与连接曲线（中心 42px SVG + 上下自适应延展轨道）。
+     * @param {any} row buildCommitGraph 生成的行布局。
+     * @param {number} width 槽位总宽度（px）。
+     * @param {number} laneCount 最大泳道数。
+     * @param {{ isHead?: boolean, isMerge?: boolean, isRemote?: boolean }} [options] 节点视觉修饰。
+     */
+    function renderCommitGraphCell(row, width, laneCount, options = {}) {
+      const height = GRAPH_ROW_HEIGHT
+      const centerY = height / 2
+      const count = Math.max(Math.min(laneCount, GRAPH_MAX_LANES), row.nodeLane + 1)
+      const laneX = (index) => index * GRAPH_LANE_WIDTH + GRAPH_LANE_WIDTH / 2
+      const colorOf = (colorIndex) => PALETTE[colorIndex % PALETTE.length]
+      const svgNodes = []
+
+      for (const item of row.passThrough) {
+        if (item.lane >= count) continue
+        const x = laneX(item.lane)
+        svgNodes.push(
+          h('path', {
+            key: `pass-${item.lane}`,
+            d: `M ${x} 0 L ${x} ${height}`,
+            stroke: colorOf(item.colorIndex),
+            strokeWidth: 2,
+            fill: 'none',
+          }),
+        )
+      }
+
+      if (row.hasNodeTop && row.nodeLane < count) {
+        const nx = laneX(row.nodeLane)
+        svgNodes.push(
+          h('path', {
+            key: `node-in-${row.nodeLane}`,
+            d: `M ${nx} 0 L ${nx} ${centerY}`,
+            stroke: colorOf(row.nodeColorIndex),
+            strokeWidth: 2,
+            fill: 'none',
+          }),
+        )
+      }
+
+      for (let idx = 0; idx < row.incoming.length; idx += 1) {
+        const edge = row.incoming[idx]
+        if (edge.fromLane >= count || edge.toLane >= count) continue
+        const fx = laneX(edge.fromLane)
+        const tx = laneX(edge.toLane)
+        svgNodes.push(
+          h('path', {
+            key: `in-curve-${idx}-${edge.fromLane}`,
+            d: `M ${fx} 0 C ${fx} 12 ${tx} 9 ${tx} ${centerY}`,
+            stroke: colorOf(edge.colorIndex),
+            strokeWidth: 2,
+            fill: 'none',
+          }),
+        )
+      }
+
+      for (let idx = 0; idx < row.outgoing.length; idx += 1) {
+        const edge = row.outgoing[idx]
+        if (edge.fromLane >= count || edge.toLane >= count) continue
+        const fx = laneX(edge.fromLane)
+        const tx = laneX(edge.toLane)
+        const stroke = colorOf(edge.colorIndex)
+        const dashed = edge.missingParent === true
+        if (edge.fromLane === edge.toLane) {
+          svgNodes.push(
+            h('path', {
+              key: `out-line-${idx}`,
+              d: `M ${fx} ${centerY} L ${fx} ${dashed ? height - 4 : height}`,
+              stroke,
+              strokeWidth: 2,
+              fill: 'none',
+              strokeDasharray: dashed ? '2.5 2.5' : undefined,
+              opacity: dashed ? 0.65 : undefined,
+            }),
+          )
+        } else {
+          svgNodes.push(
+            h('path', {
+              key: `out-curve-${idx}-${edge.toLane}`,
+              d: dashed
+                ? `M ${fx} ${centerY} C ${fx} ${centerY + 10} ${tx} ${height - 12} ${tx} ${height - 4}`
+                : `M ${fx} ${centerY} C ${fx} ${centerY + 12} ${tx} ${height - 8} ${tx} ${height}`,
+              stroke,
+              strokeWidth: 2,
+              fill: 'none',
+              strokeDasharray: dashed ? '2.5 2.5' : undefined,
+              opacity: dashed ? 0.65 : undefined,
+            }),
+          )
+        }
+      }
+
+      if (row.nodeLane < count) {
+        const nx = laneX(row.nodeLane)
+        const nodeColor = colorOf(row.nodeColorIndex)
+        const halo = 'var(--dsw-alias-bg-base, #1a1a1a)'
+        if (options.isHead === true) {
+          svgNodes.push(
+            h('circle', {
+              key: 'node-head-ring',
+              cx: nx,
+              cy: centerY,
+              r: 5.8,
+              fill: 'none',
+              stroke: nodeColor,
+              strokeWidth: 1.4,
+              opacity: 0.55,
+            }),
+          )
+          svgNodes.push(
+            h('circle', {
+              key: 'node-dot',
+              cx: nx,
+              cy: centerY,
+              r: 3.6,
+              fill: nodeColor,
+              stroke: halo,
+              strokeWidth: 1.4,
+            }),
+          )
+        } else if (options.isMerge === true) {
+          svgNodes.push(
+            h('circle', {
+              key: 'node-dot',
+              cx: nx,
+              cy: centerY,
+              r: 3.8,
+              fill: halo,
+              stroke: nodeColor,
+              strokeWidth: 2,
+            }),
+          )
+        } else if (options.isRemote === true) {
+          svgNodes.push(
+            h('circle', {
+              key: 'node-dot',
+              cx: nx,
+              cy: centerY,
+              r: 3.5,
+              fill: halo,
+              stroke: nodeColor,
+              strokeWidth: 1.8,
+              strokeDasharray: '2 1.5',
+            }),
+          )
+        } else {
+          svgNodes.push(
+            h('circle', {
+              key: 'node-dot',
+              cx: nx,
+              cy: centerY,
+              r: 3.6,
+              fill: nodeColor,
+              stroke: halo,
+              strokeWidth: 1.4,
+            }),
+          )
+        }
+      }
+
+      return [
+        renderGraphTrackLayer(row.topLanes, count, 'gm-graph-ext gm-graph-ext-top', 'top'),
+        h(
+          'svg',
+          {
+            key: 'core',
+            className: 'gm-graph-core',
+            width,
+            height,
+            viewBox: `0 0 ${width} ${height}`,
+            'aria-hidden': 'true',
+            focusable: 'false',
+          },
+          svgNodes,
+        ),
+        renderGraphTrackLayer(row.afterLanes, count, 'gm-graph-ext gm-graph-ext-bottom', 'bottom'),
+      ]
+    }
+
+    /** 绘制提交详情面板左侧的贯穿轨道，保证展开详情时提交树不断裂。 */
+    function renderCommitGraphContinuation(row, width, laneCount) {
+      const count = row === null ? 0 : Math.max(Math.min(laneCount, GRAPH_MAX_LANES), row.nodeLane + 1)
+      return h(
+        'div',
+        { className: 'gm-graph-continuation', style: { width: `${width}px` }, 'aria-hidden': 'true', key: 'cont' },
+        row === null ? null : renderGraphTrackLayer(row.afterLanes, count, 'gm-graph-ext gm-graph-ext-full', 'full'),
+      )
+    }
+
+    /** 绘制单条提交的展开详情面板；处于树布局且存在槽位宽度时左侧伴随贯穿轨道。 */
+    function renderCommitDetailPanel({
+      t,
+      commit,
+      detailKey,
+      entry,
+      graphRow,
+      graphWidth,
+      graphLaneCount,
+      repoPath,
+      onRetry,
+      onOpenDiff,
+    }) {
+      let card
+      if (entry === undefined || entry.status === 'loading') {
+        card = h('div', { className: 'gm-detail gm-detail-loading', key: `${detailKey}#card` }, t('detail.loading'))
+      } else if (entry.status === 'error') {
+        card = h(
+          'div',
+          { className: 'gm-detail gm-detail-error', key: `${detailKey}#card` },
+          h('span', null, text(t, 'detail.error', { message: entry.message })),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'gm-retry',
+              onClick: (event) => {
+                event.stopPropagation()
+                onRetry(detailKey, commit)
+              },
+            },
+            t('detail.retry'),
+          ),
+        )
+      } else {
+        const info = entry.data
+        const cells = []
+        const field = (label, value, mono) => {
+          cells.push(h('span', { className: 'gm-detail-key', key: `${label}#k` }, label))
+          cells.push(h('span', { className: mono ? 'gm-detail-mono' : undefined, key: `${label}#v` }, value))
+        }
+        field(t('detail.hash'), info.hash, true)
+        field(t('detail.author'), `${info.author.name} <${info.author.email}>`)
+        field(t('detail.authorDate'), info.author.date)
+        if (info.committer.date !== info.author.date) {
+          field(t('detail.commitDate'), info.committer.date)
+        }
+        if (info.committer.name !== info.author.name || info.committer.email !== info.author.email) {
+          field(t('detail.committer'), `${info.committer.name} <${info.committer.email}>`)
+        }
+        if (info.refs !== '') field(t('detail.refs'), info.refs)
+        if (info.parents.length > 0) {
+          field(t('detail.parents'), info.parents.map((value) => value.slice(0, 10)).join('  '), true)
+        }
+        field(
+          t('detail.stat'),
+          text(t, 'detail.statValue', {
+            files: info.stat.files,
+            insertions: info.stat.insertions,
+            deletions: info.stat.deletions,
+          }),
+        )
+
+        const message = info.body === '' ? info.subject : `${info.subject}\n\n${info.body}`
+        card = h(
+          'div',
+          { className: 'gm-detail', key: `${detailKey}#card` },
+          h('div', { className: 'gm-detail-grid' }, cells),
+          h('pre', { className: 'gm-detail-message' }, message),
+          info.merge === null || info.merge === undefined
+            ? null
+            : h(
+                'details',
+                { className: 'gm-merge-block' },
+                h(
+                  'summary',
+                  { className: 'gm-merge-summary' },
+                  info.merge.truncated
+                    ? `${text(t, 'detail.mergeIntroduced', { count: info.merge.introduced.length })} (${t('detail.mergeTruncated')})`
+                    : text(t, 'detail.mergeIntroduced', { count: info.merge.introduced.length }),
+                ),
+                info.merge.introduced.length === 0
+                  ? h('div', { className: 'gm-detail-empty' }, t('detail.mergeNone'))
+                  : h(
+                      'ul',
+                      { className: 'gm-merge-list' },
+                      info.merge.introduced.map((item) =>
+                        h(
+                          'li',
+                          { className: 'gm-merge-item', key: item.hash },
+                          h('span', { className: 'gm-merge-date' }, formatTime(item.committerDate || item.date)),
+                          h('span', { className: 'gm-merge-subject', title: item.subject }, item.subject),
+                          h('span', { className: 'gm-merge-hash' }, item.short),
+                        ),
+                      ),
+                    ),
+              ),
+          h('div', { className: 'gm-detail-files-head' }, t('detail.files')),
+          info.files.length === 0
+            ? h(
+                'div',
+                { className: 'gm-detail-empty' },
+                info.filesTruncated ? text(t, 'detail.filesTruncated', { count: 0 }) : t('detail.noFiles'),
+              )
+            : h(
+                'ul',
+                { className: 'gm-detail-files' },
+                [
+                  ...info.files.slice(0, FILES_RENDER_LIMIT).map((file) =>
+                    h(
+                      'li',
+                      { className: 'gm-file', key: file.path },
+                      h(
+                        'span',
+                        { className: `gm-file-status gm-file-${file.status.charAt(0)}`, title: file.status },
+                        file.status.charAt(0),
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'gm-file-path gm-file-open',
+                          title: t('diff.open'),
+                          onClick: (event) => {
+                            event.stopPropagation()
+                            onOpenDiff(repoPath, commit.hash, file.path)
+                          },
+                        },
+                        file.path,
+                      ),
+                      h('span', { className: 'gm-file-num' }, file.insertions === null ? 'bin' : `+${file.insertions}`),
+                      h('span', { className: 'gm-file-del' }, file.deletions === null ? '' : `−${file.deletions}`),
+                    ),
+                  ),
+                  info.filesTruncated === true || info.files.length > FILES_RENDER_LIMIT
+                    ? h(
+                        'li',
+                        { className: 'gm-detail-empty', key: 'files-truncated' },
+                        text(t, 'detail.filesTruncated', {
+                          count: Math.min(info.files.length, FILES_RENDER_LIMIT),
+                        }),
+                      )
+                    : null,
+                ].filter(Boolean),
+              ),
+        )
+      }
+
+      if (graphWidth > 0) {
+        return h(
+          'div',
+          { className: 'gm-detail-row gm-detail-row-graph', key: `${detailKey}#d` },
+          renderCommitGraphContinuation(graphRow, graphWidth, graphLaneCount),
+          card,
+        )
+      }
+      return h('div', { className: 'gm-detail-row', key: `${detailKey}#d` }, card)
+    }
+
+    /** 绘制单条提交行（包含树槽位或仓库色条、主信息及可选的详情面板）。 */
+    function renderCommitRowItem({
+      t,
+      commit,
+      detailKey,
+      expanded,
+      pending,
+      menuOpen,
+      color,
+      source,
+      refs,
+      hasGraphGutter,
+      graphRow,
+      graphWidth,
+      graphLaneCount,
+      showRepoLabel,
+      showRemoteBadge,
+      detailEntry,
+      repoPath,
+      onToggle,
+      onOpenMenu,
+      onRetryDetail,
+      onOpenDiff,
+    }) {
+      const head = isHeadRef(commit.refs)
+      const isRemote = commit.remoteOnly === true
+      const isMerge = commit.parentCount > 1
+      const activate = () => onToggle(commit)
+
+      return h(
+        'div',
+        { className: 'gm-item', key: detailKey },
+        h(
+          'div',
+          {
+            className: [
+              'gm-row',
+              hasGraphGutter ? 'gm-row-graph' : '',
+              expanded ? 'gm-row-open' : '',
+              pending ? 'gm-row-pending' : '',
+              isRemote ? 'gm-row-remote' : '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+            role: 'button',
+            tabIndex: 0,
+            'aria-expanded': menuOpen ? true : expanded,
+            'aria-busy': pending ? 'true' : undefined,
+            'aria-haspopup': 'menu',
+            'aria-controls': menuOpen ? COMMIT_MENU_ID : undefined,
+            title: `${isRemote ? t('badge.remoteHint') : t('detail.expand')} · ${t('chat.menuHint')}`,
+            onClick: activate,
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault()
+                activate()
+                return
+              }
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault()
+                const rect =
+                  typeof event.currentTarget?.getBoundingClientRect === 'function'
+                    ? event.currentTarget.getBoundingClientRect()
+                    : null
+                onOpenMenu(commit, detailKey, event.currentTarget ?? null, rect === null ? 0 : rect.left + 8, rect === null ? 0 : rect.bottom + 4)
+              }
+            },
+            onContextMenu: (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              onOpenMenu(
+                commit,
+                detailKey,
+                event.currentTarget ?? null,
+                Number.isFinite(event.clientX) ? event.clientX : 0,
+                Number.isFinite(event.clientY) ? event.clientY : 0,
+              )
+            },
+            'data-gm-repo': commit.repo,
+            'data-gm-head': head ? 'true' : undefined,
+          },
+          !hasGraphGutter
+            ? null
+            : h(
+                'span',
+                { className: 'gm-graph', style: { width: `${graphWidth}px` }, 'aria-hidden': 'true' },
+                graphRow === null
+                  ? null
+                  : renderCommitGraphCell(graphRow, graphWidth, graphLaneCount, {
+                      isHead: head,
+                      isMerge,
+                      isRemote,
+                    }),
+              ),
+          showRepoLabel ? h('span', { className: 'gm-rail', style: { background: color } }) : null,
+          h(
+            'div',
+            { className: 'gm-main' },
+            h(
+              'div',
+              { className: 'gm-line1' },
+              showRepoLabel ? h('span', { className: 'gm-repo', style: { color }, title: commit.repo }, commit.repo) : null,
+              h('span', { className: 'gm-subject' }, commit.subject),
+              h(
+                'span',
+                {
+                  className: 'gm-time',
+                  title: `${t('detail.authorDate')} ${commit.date} / ${t('detail.commitDate')} ${commit.committerDate}`,
+                },
+                formatTime(commit.committerDate || commit.date),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'gm-line2' },
+              source === '' ? null : h('span', { className: 'gm-branch', title: source }, source),
+              head ? h('span', { className: 'gm-badge gm-badge-head', title: t('badge.headHint') }, t('badge.head')) : null,
+              showRemoteBadge && isRemote
+                ? h('span', { className: 'gm-badge gm-badge-remote', title: t('badge.remoteHint') }, t('badge.remote'))
+                : null,
+              isMerge
+                ? h('span', { className: 'gm-merge', title: text(t, 'detail.merge', { count: commit.parentCount }) }, 'merge')
+                : null,
+              refs === '' ? null : h('span', { className: 'gm-refs', title: commit.refs }, refs),
+              h('span', { className: 'gm-author', title: commit.author }, commit.author),
+              h('span', { className: 'gm-hash', title: commit.hash }, commit.short),
+              pending
+                ? h('span', {
+                    className: 'gm-row-busy',
+                    key: 'busy',
+                    title: t('detail.loading'),
+                    'aria-label': t('detail.loading'),
+                  })
+                : null,
+            ),
+          ),
+        ),
+        expanded
+          ? renderCommitDetailPanel({
+              t,
+              commit,
+              detailKey,
+              entry: detailEntry,
+              graphRow,
+              graphWidth: hasGraphGutter ? graphWidth : 0,
+              graphLaneCount,
+              repoPath,
+              onRetry: onRetryDetail,
+              onOpenDiff,
+            })
+          : null,
+      )
+    }
+
+    /** 绘制分页底部区域（加载更多 / 全部已加载）。 */
+    function renderLoadMoreFooter({ t, canLoadMore, noMoreCommits, loading, onLoadMore }) {
+      if (!canLoadMore && !noMoreCommits) return null
+      return h(
+        'div',
+        { className: 'gm-load-more', key: 'load-more' },
+        noMoreCommits
+          ? t('list.allLoaded')
+          : h(
+              'button',
+              {
+                type: 'button',
+                className: 'gm-load-more-btn',
+                'data-gm-load-more': 'true',
+                disabled: loading,
+                onClick: onLoadMore,
+              },
+              loading ? t('list.loadingMore') : t('list.loadMore'),
+            ),
+      )
+    }
+
+    /**
+     * 绘制「时间线」模式的历史视图：按时间混排所有仓库的提交，专注跨仓库时间对比。
+     */
+    function renderTimelineHistory({
+      t,
+      visible,
+      allBranches,
+      collapsedRemote,
+      collapsedLocal,
+      onToggleRemote,
+      onToggleLocal,
+      canLoadMore,
+      noMoreCommits,
+      loading,
+      onLoadMore,
+      listRef,
+      onScroll,
+      buildRow,
+    }) {
+      const items = []
+      if (visible.remote.length > 0) {
+        items.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'gm-section gm-section-remote',
+              key: 'sec-remote',
+              'aria-expanded': !collapsedRemote,
+              onClick: onToggleRemote,
+            },
+            h(CaretGlyph, { collapsed: collapsedRemote }),
+            text(t, 'section.remote', { count: visible.remote.length }),
+          ),
+        )
+        if (!collapsedRemote) {
+          for (const commit of visible.remote) items.push(buildRow(commit, null))
+        }
+      }
+      if (visible.local.length > 0) {
+        items.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'gm-section gm-section-local',
+              key: 'sec-local',
+              'aria-expanded': !collapsedLocal,
+              onClick: onToggleLocal,
+            },
+            h(CaretGlyph, { collapsed: collapsedLocal }),
+            allBranches ? t('section.all') : t('section.local'),
+          ),
+        )
+        if (!collapsedLocal) {
+          for (const commit of visible.local) items.push(buildRow(commit, null))
+        }
+      }
+      const footer = items.length > 0 ? renderLoadMoreFooter({ t, canLoadMore, noMoreCommits, loading, onLoadMore }) : null
+      if (footer !== null) items.push(footer)
+
+      if (items.length === 0) {
+        return h('div', { className: 'gm-status', 'data-gm-state': 'no-match' }, t('state.noMatch'))
+      }
+      return h('div', { className: 'gm-list', 'data-gm-count': items.length, ref: listRef, onScroll }, items)
+    }
+
+    /**
+     * 绘制「按仓库提交树」模式的历史视图：
+     * - 单仓库工作区直接铺开整棵提交树，省去外层卡片框与重复仓库名；
+     * - 多仓库工作区按仓库分组卡片渲染，每个仓库拥有独立、连续、互不干扰的分支拓扑树。
+     */
+    function renderRepoTreeHistory({
+      t,
+      repoGroups,
+      singleRepoWorkspace,
+      collapsedTreeRepos,
+      onToggleTreeRepo,
+      onOpenChanges,
+      colors,
+      canLoadMore,
+      noMoreCommits,
+      loading,
+      onLoadMore,
+      listRef,
+      onScroll,
+      buildRow,
+    }) {
+      const totalMatched = repoGroups.reduce((sum, group) => sum + group.commits.length, 0)
+      if (repoGroups.length === 0) {
+        return h('div', { className: 'gm-status', 'data-gm-state': 'no-match' }, t('state.noMatch'))
+      }
+
+      if (singleRepoWorkspace && repoGroups.length === 1) {
+        const group = repoGroups[0]
+        if (group.commits.length === 0) {
+          return h('div', { className: 'gm-status', 'data-gm-state': 'no-match' }, t('state.noMatch'))
+        }
+        const items = group.commits.map((commit) => buildRow(commit, group.graph))
+        const footer = renderLoadMoreFooter({ t, canLoadMore, noMoreCommits, loading, onLoadMore })
+        if (footer !== null) items.push(footer)
+        return h('div', { className: 'gm-list', 'data-gm-count': items.length, ref: listRef, onScroll }, items)
+      }
+
+      const nodes = []
+      const collapsedKeys = new Set(collapsedTreeRepos)
+      for (const group of repoGroups) {
+        const repo = group.repo
+        const repoKey = repo.path ?? repo.name
+        const collapsed = collapsedKeys.has(repoKey)
+        const color = colors.get(repo.name) ?? PALETTE[0]
+        const upstream = repo.upstream
+        const repoError = typeof repo.error === 'string' && repo.error !== ''
+
+        const headChildren = [
+          h(CaretGlyph, { key: 'caret', collapsed }),
+          h('span', { className: 'gm-chip-dot', key: 'dot', style: { background: color } }),
+          h('span', { className: 'gm-tree-name', key: 'name', title: repo.name }, repo.name),
+        ]
+        if (typeof repo.branch === 'string' && repo.branch !== '') {
+          headChildren.push(h('span', { className: 'gm-branch', key: 'branch', title: repo.branch }, repo.branch))
+        }
+        headChildren.push(h('span', { className: 'gm-grow', key: 'grow' }))
+        if (upstream !== null && upstream !== undefined) {
+          headChildren.push(
+            h(
+              'span',
+              { className: 'gm-wt-track', key: 'track' },
+              upstream.ahead > 0
+                ? h(
+                    'span',
+                    { className: 'gm-up', title: text(t, 'upstream.ahead', { count: upstream.ahead }) },
+                    `↑${upstream.ahead}`,
+                  )
+                : null,
+              upstream.behind > 0
+                ? h(
+                    'span',
+                    { className: 'gm-down', title: text(t, 'upstream.behind', { count: upstream.behind }) },
+                    `↓${upstream.behind}`,
+                  )
+                : null,
+            ),
+          )
+        }
+        if (repo.dirty === true) {
+          headChildren.push(
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'gm-tree-dirty',
+                key: 'dirty',
+                title: t('tree.dirtyHint'),
+                onClick: (event) => {
+                  event.stopPropagation()
+                  onOpenChanges()
+                },
+              },
+              t('tree.dirty'),
+            ),
+          )
+        }
+        headChildren.push(
+          h(
+            'span',
+            { className: 'gm-tree-count', key: 'count' },
+            text(t, 'tree.repoCommits', { count: group.commits.length }),
+          ),
+        )
+
+        nodes.push(
+          h(
+            'div',
+            {
+              className: collapsed ? 'gm-tree-repo gm-tree-repo-collapsed' : 'gm-tree-repo',
+              key: repoKey,
+              'data-gm-tree-repo': repo.name,
+            },
+            h(
+              'div',
+              {
+                className: 'gm-tree-head',
+                role: 'button',
+                tabIndex: 0,
+                'aria-expanded': !collapsed,
+                title: typeof repo.path === 'string' ? repo.path : repo.name,
+                onClick: () => onToggleTreeRepo(repoKey),
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onToggleTreeRepo(repoKey)
+                  }
+                },
+              },
+              headChildren,
+            ),
+            collapsed
+              ? null
+              : h(
+                  'div',
+                  { className: 'gm-tree-body' },
+                  repoError
+                    ? h('div', { className: 'gm-wt-error-msg' }, `${t('repo.error')}: ${repo.error}`)
+                    : null,
+                  group.commits.length === 0
+                    ? h('div', { className: 'gm-tree-empty' }, t('state.noMatch'))
+                    : group.commits.map((commit) => buildRow(commit, group.graph)),
+                ),
+          ),
+        )
+      }
+
+      if (totalMatched > 0) {
+        const footer = renderLoadMoreFooter({ t, canLoadMore, noMoreCommits, loading, onLoadMore })
+        if (footer !== null) nodes.push(footer)
+      }
+      return h(
+        'div',
+        { className: 'gm-list gm-tree-list', 'data-gm-count': totalMatched, ref: listRef, onScroll },
+        nodes,
+      )
+    }
+
+    /** 绘制顶部工具栏。 */
+    function renderToolbarView({
+      t,
+      mode,
+      historyLayout,
+      allBranches,
+      changesBadge,
+      loading,
+      fetching,
+      hasCommits,
+      fetchButtonElRef,
+      onSwitchMode,
+      onSwitchHistoryLayout,
+      onSetAllBranches,
+      onFetch,
+      onGotoHead,
+      onGotoTop,
+      onRefresh,
+    }) {
+      const modeSeg = h(
+        'div',
+        { className: 'gm-mode', role: 'tablist', 'aria-label': t('mode.hint'), key: 'mode-seg' },
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'tab',
+            className: 'gm-mode-btn',
+            'aria-selected': mode === 'history',
+            'data-gm-mode': 'history',
+            title: t('mode.historyHint'),
+            onClick: () => onSwitchMode('history'),
+          },
+          t('mode.history'),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            role: 'tab',
+            className: 'gm-mode-btn',
+            'aria-selected': mode === 'changes',
+            'data-gm-mode': 'changes',
+            title: t('mode.changesHint'),
+            onClick: () => onSwitchMode('changes'),
+          },
+          t('mode.changes'),
+          changesBadge === null ? null : h('span', { className: 'gm-mode-badge' }, String(changesBadge)),
+        ),
+      )
+
+      const layoutSeg = h(
+        'div',
+        { className: 'gm-seg', role: 'group', key: 'layout-seg', 'aria-label': t('layout.hint') },
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-pressed': historyLayout === 'tree',
+            'data-gm-history-layout': 'tree',
+            title: t('layout.treeHint'),
+            onClick: () => onSwitchHistoryLayout('tree'),
+          },
+          t('layout.tree'),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-pressed': historyLayout === 'timeline',
+            'data-gm-history-layout': 'timeline',
+            title: t('layout.timelineHint'),
+            onClick: () => onSwitchHistoryLayout('timeline'),
+          },
+          t('layout.timeline'),
+        ),
+      )
+
+      const branchSeg = h(
+        'div',
+        {
+          className: 'gm-seg',
+          role: 'group',
+          key: 'branch-seg',
+          title: allBranches ? t('branch.allHint') : t('branch.currentHint'),
+        },
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-pressed': !allBranches,
+            title: t('branch.currentHint'),
+            onClick: () => onSetAllBranches(false),
+          },
+          t('branch.current'),
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            'aria-pressed': allBranches,
+            title: t('branch.allHint'),
+            onClick: () => onSetAllBranches(true),
+          },
+          t('branch.all'),
+        ),
+      )
+
+      const fetchButton = h(
+        'button',
+        {
+          type: 'button',
+          className: 'gm-tool',
+          key: 'fetch',
+          ref: fetchButtonElRef,
+          title: t('action.fetchHint'),
+          'aria-busy': fetching,
+          disabled: loading || fetching,
+          onClick: onFetch,
+        },
+        h(FetchGlyph),
+        fetching ? t('action.fetching') : t('action.fetch'),
+      )
+
+      const gotoHeadButton = h(
+        'button',
+        {
+          type: 'button',
+          className: 'gm-tool',
+          key: 'goto-head',
+          title: hasCommits ? t('action.gotoHead') : t('action.gotoHeadMissing'),
+          disabled: !hasCommits,
+          onClick: onGotoHead,
+        },
+        h(TargetGlyph),
+        t('action.gotoHead'),
+      )
+
+      const gotoTopButton = h(
+        'button',
+        {
+          type: 'button',
+          className: 'gm-tool',
+          key: 'goto-top',
+          title: t('action.gotoTop'),
+          onClick: onGotoTop,
+        },
+        h(TopGlyph),
+        t('action.gotoTop'),
+      )
+
+      const refreshButton = h(
+        'button',
+        {
+          type: 'button',
+          className: 'gm-tool',
+          key: 'refresh',
+          title: mode === 'changes' ? t('changes.refreshHint') : t('action.refresh'),
+          disabled: mode === 'history' && loading,
+          onClick: onRefresh,
+        },
+        h(RefreshGlyph),
+        t('action.refresh'),
+      )
+
+      const children = [
+        h('div', { className: 'gm-heading', key: 'heading' }, h('span', { className: 'gm-heading-text' }, t('title'))),
+        modeSeg,
+        h('div', { className: 'gm-spacer', key: 'spacer' }),
+      ]
+      if (mode === 'history') children.push(layoutSeg, branchSeg, fetchButton, gotoHeadButton, gotoTopButton)
+      children.push(refreshButton)
+      return h('div', { className: 'gm-toolbar' }, children)
+    }
+
+    /** 绘制仓库筛选 Chip 条。 */
+    function renderRepoChipsView({ t, repos, activeHiddenRepos, colors, isChanges, changeRepoFiles, onToggleRepo, onShowAll }) {
+      if (repos.length === 0) return null
+      return h(
+        'div',
+        { className: 'gm-chips' },
+        repos.map((repo) => {
+          const shown = !activeHiddenRepos.includes(repo.name)
+          const repoError = typeof repo.error === 'string' && repo.error !== ''
+          const tone = repoError
+            ? ' gm-chip-error'
+            : isChanges
+              ? changeRepoFiles(repo) > 0
+                ? ' gm-chip-dirty'
+                : ''
+              : repo.dirty === null || repo.dirty === undefined
+                ? ' gm-chip-unknown'
+                : repo.dirty
+                  ? ' gm-chip-dirty'
+                  : ''
+          return h(
+            'button',
+            {
+              type: 'button',
+              className: `gm-chip${tone}`,
+              key: repo.path ?? repo.name,
+              'aria-pressed': shown,
+              title: repoError ? `${repo.name} · ${t('repo.error')}: ${repo.error}` : `${repo.name} · ${repo.branch ?? ''}`,
+              onClick: () => onToggleRepo(repo.name),
+            },
+            h('span', { className: 'gm-chip-dot', style: { background: colors.get(repo.name) ?? PALETTE[0] } }),
+            repo.name,
+            repo.upstream === null || repo.upstream === undefined
+              ? null
+              : h(
+                  'span',
+                  { className: 'gm-chip-track' },
+                  repo.upstream.ahead > 0
+                    ? h(
+                        'span',
+                        { className: 'gm-up', title: text(t, 'upstream.ahead', { count: repo.upstream.ahead }) },
+                        `↑${repo.upstream.ahead}`,
+                      )
+                    : null,
+                  repo.upstream.behind > 0
+                    ? h(
+                        'span',
+                        { className: 'gm-down', title: text(t, 'upstream.behind', { count: repo.upstream.behind }) },
+                        `↓${repo.upstream.behind}`,
+                      )
+                    : null,
+                ),
+          )
+        }),
+        activeHiddenRepos.length === 0
+          ? null
+          : h('button', { type: 'button', className: 'gm-chip', onClick: onShowAll }, t('chip.showAll')),
+      )
+    }
+
+    /** 绘制提交历史汇总与右侧筛选栏。 */
+    function renderHistoryBarView({
+      t,
+      data,
+      repos,
+      dirtyCount,
+      activeHiddenRepos,
+      loading,
+      timeRange,
+      query,
+      shownCount,
+      onSwitchChanges,
+      onTimeRangeChange,
+      onQueryChange,
+    }) {
+      const unknownStatusCount = repos.filter(
+        (repo) => repo.dirty === null || repo.dirty === undefined || (typeof repo.error === 'string' && repo.error !== ''),
+      ).length
+      const summaryParts = [
+        h('span', { className: 'gm-summary-part', key: 'repos' }, text(t, 'summary.repos', { count: repos.length })),
+        h('span', { className: 'gm-summary-part', key: 'commits' }, text(t, 'summary.commits', { count: data?.total ?? 0 })),
+      ]
+      if (unknownStatusCount > 0) {
+        summaryParts.push(
+          h('span', { className: 'gm-summary-part', key: 'unknown' }, text(t, 'summary.unknown', { count: unknownStatusCount })),
+        )
+      } else if (dirtyCount === 0) {
+        summaryParts.push(h('span', { className: 'gm-summary-part', key: 'clean' }, t('summary.clean')))
+      } else {
+        summaryParts.push(
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'gm-summary-part gm-summary-link',
+              key: 'dirty',
+              role: 'button',
+              tabIndex: 0,
+              title: t('mode.changesHint'),
+              'data-gm-dirty-link': 'true',
+              onClick: onSwitchChanges,
+              onKeyDown: (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  onSwitchChanges()
+                }
+              },
+            },
+            text(t, 'summary.dirty', { count: dirtyCount }),
+          ),
+        )
+      }
+
+      return h(
+        'div',
+        { className: 'gm-bar' },
+        h('div', { className: 'gm-meta gm-summary' }, data === null ? null : summaryParts),
+        activeHiddenRepos.length > 0
+          ? h('span', { className: 'gm-meta' }, text(t, 'summary.hidden', { count: activeHiddenRepos.length }))
+          : null,
+        data?.reposTruncated === true ? h('span', { className: 'gm-meta gm-meta-warn' }, t('state.reposTruncated')) : null,
+        (data?.reposSkipped ?? 0) > 0
+          ? h('span', { className: 'gm-meta gm-meta-warn' }, text(t, 'state.reposSkipped', { count: data.reposSkipped }))
+          : null,
+        data?.truncated === true ? h('span', { className: 'gm-meta gm-meta-warn' }, t('state.truncated')) : null,
+        loading && data !== null ? h('span', { className: 'gm-meta' }, t('state.loading')) : null,
+        h(
+          'div',
+          { className: 'gm-bar-right' },
+          h(
+            'select',
+            {
+              className: 'gm-range',
+              value: timeRange,
+              'aria-label': t('range.label'),
+              title: t('range.label'),
+              onChange: (event) => onTimeRangeChange(event.currentTarget.value),
+            },
+            h('option', { value: 'all', key: 'all' }, t('range.all')),
+            h('option', { value: 'today', key: 'today' }, t('range.today')),
+            h('option', { value: '3d', key: '3d' }, t('range.3d')),
+            h('option', { value: '7d', key: '7d' }, t('range.7d')),
+          ),
+          query.trim() === ''
+            ? null
+            : h('span', { className: 'gm-meta gm-summary-filtered' }, text(t, 'summary.filtered', { count: shownCount })),
+          h(
+            'div',
+            { className: 'gm-search' },
+            h('input', {
+              type: 'search',
+              value: query,
+              placeholder: t('filter.placeholder'),
+              'aria-label': t('filter.placeholder'),
+              onChange: (event) => onQueryChange(event.currentTarget.value),
+            }),
+          ),
+        ),
+      )
+    }
+
+    /** 绘制提交右键菜单浮层。 */
+    function renderCommitMenuView({ t, chatMenu, onClose, onAddToChat }) {
+      if (chatMenu === null) return null
+      const viewportWidth = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1024
+      const viewportHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 768
+      return h(
+        'div',
+        { className: 'gm-menu-layer', onClick: onClose },
+        h(
+          'div',
+          {
+            id: COMMIT_MENU_ID,
+            className: 'gm-menu',
+            role: 'menu',
+            'aria-label': t('chat.menuLabel'),
+            style: {
+              left: `${Math.max(8, Math.min(chatMenu.x, viewportWidth - 180))}px`,
+              top: `${Math.max(8, Math.min(chatMenu.y, viewportHeight - 48))}px`,
+            },
+            onClick: (event) => event.stopPropagation(),
+            onContextMenu: (event) => event.preventDefault(),
+          },
+          h(
+            'button',
+            {
+              type: 'button',
+              role: 'menuitem',
+              className: 'gm-menu-item',
+              autoFocus: true,
+              title: t('chat.addHint'),
+              onClick: () => onAddToChat(chatMenu.commit),
+            },
+            t('chat.add'),
+          ),
+        ),
+      )
+    }
+
+    /** 绘制工作区未提交改动视图。 */
+    function renderWorktreeChanges({
+      t,
+      rootRef,
+      listRef,
+      toolbar,
+      diffErrorBanner,
+      fetchConfirmDialog,
+      fetchToast,
+      changesState,
+      changesData,
+      changeRepos,
+      changeGroups,
+      changeTotals,
+      activeHiddenChangeRepos,
+      collapsedChangeRepos,
+      colors,
+      query,
+      changeRepoFiles,
+      onToggleChangeRepo,
+      onToggleRepoChip,
+      onShowAllRepos,
+      onQueryChange,
+      onOpenWorktreeDiff,
+    }) {
+      const collapsedKeys = new Set(collapsedChangeRepos)
+      const renderChangeRow = (repo, scope, file) => {
+        const path = typeof file.path === 'string' ? file.path : ''
+        const rawStatus = typeof file.status === 'string' && file.status !== '' ? file.status.charAt(0) : ''
+        const status = rawStatus !== '' ? rawStatus : scope === 'untracked' ? '?' : '•'
+        const isDirectory = scope === 'untracked' && file.directory === true
+        const disabled = scope === 'conflicted' || isDirectory
+        const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+        const dirPart = slash > 0 ? path.slice(0, slash + 1) : ''
+        const basePart = slash >= 0 ? path.slice(slash + 1) : path
+        const counts = []
+        if ((scope === 'staged' || scope === 'unstaged') && file.binary === true) {
+          counts.push(h('span', { className: 'gm-wt-bin', key: 'bin' }, 'bin'))
+        } else if (scope === 'staged' || scope === 'unstaged') {
+          if (typeof file.insertions === 'number') counts.push(h('span', { className: 'gm-wt-add', key: 'add' }, `+${file.insertions}`))
+          if (typeof file.deletions === 'number') counts.push(h('span', { className: 'gm-wt-del', key: 'del' }, `−${file.deletions}`))
+        }
+        const activate = () => onOpenWorktreeDiff(repo.path || repo.name, scope, path)
+        const rowProps = {
+          className: disabled ? 'gm-wt-row gm-wt-row-disabled' : 'gm-wt-row',
+          key: `${scope}:${path}`,
+          'data-gm-wt-file': path,
+          'data-gm-wt-scope': scope,
+        }
+        if (disabled) {
+          rowProps['aria-disabled'] = true
+          rowProps.title = scope === 'conflicted' ? t('changes.conflictUnsupported') : t('changes.directory')
+        } else {
+          rowProps.role = 'button'
+          rowProps.tabIndex = 0
+          rowProps.title = t('changes.openDiff')
+          rowProps.onClick = activate
+          rowProps.onKeyDown = (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              activate()
+            }
+          }
+        }
+        return h(
+          'div',
+          rowProps,
+          h('span', { className: /^[A-Z]$/.test(status) ? `gm-wt-status gm-wt-status-${status}` : 'gm-wt-status' }, status),
+          h(
+            'span',
+            { className: 'gm-wt-path' },
+            dirPart === '' ? null : h('span', { className: 'gm-wt-dir' }, dirPart),
+            h('span', { className: 'gm-wt-file' }, basePart),
+          ),
+          h('span', { className: 'gm-wt-counts' }, counts),
+        )
+      }
+
+      const changeItems = []
+      for (const group of changeGroups) {
+        const repo = group.repo
+        const repoKey = repo.path ?? repo.name
+        const collapsed = collapsedKeys.has(repoKey)
+        const color = colors.get(repo.name) ?? PALETTE[0]
+        const upstream = repo.upstream
+        const totals = repo.totals ?? {}
+        const headChildren = [
+          h(CaretGlyph, { key: 'caret', collapsed }),
+          h('span', { className: 'gm-chip-dot', key: 'dot', style: { background: color } }),
+          h('span', { className: 'gm-wt-name', key: 'name', title: repo.name }, repo.name),
+        ]
+        if (repo.unborn === true) {
+          headChildren.push(h('span', { className: 'gm-badge', key: 'unborn' }, t('changes.unborn')))
+        } else if (typeof repo.branch === 'string' && repo.branch !== '') {
+          headChildren.push(h('span', { className: 'gm-branch', key: 'branch', title: repo.branch }, repo.branch))
+        }
+        headChildren.push(h('span', { className: 'gm-grow', key: 'grow' }))
+        if (upstream !== null && upstream !== undefined) {
+          headChildren.push(
+            h(
+              'span',
+              { className: 'gm-wt-track', key: 'track' },
+              upstream.ahead > 0
+                ? h('span', { className: 'gm-up', title: text(t, 'upstream.ahead', { count: upstream.ahead }) }, `↑${upstream.ahead}`)
+                : null,
+              upstream.behind > 0
+                ? h('span', { className: 'gm-down', title: text(t, 'upstream.behind', { count: upstream.behind }) }, `↓${upstream.behind}`)
+                : null,
+            ),
+          )
+        }
+        headChildren.push(
+          h(
+            'span',
+            { className: 'gm-wt-counts', key: 'totals' },
+            h('span', { className: 'gm-wt-add' }, `+${typeof totals.insertions === 'number' ? totals.insertions : 0}`),
+            h('span', { className: 'gm-wt-del' }, `−${typeof totals.deletions === 'number' ? totals.deletions : 0}`),
+          ),
+          h('span', { className: 'gm-wt-files', key: 'files' }, text(t, 'changes.repoSummary', { files: changeRepoFiles(repo) })),
+        )
+        changeItems.push(
+          h(
+            'div',
+            {
+              className: group.repoError ? 'gm-wt-repo gm-wt-repo-error' : 'gm-wt-repo',
+              key: repoKey,
+              'data-gm-wt-repo': repo.name,
+            },
+            h(
+              'div',
+              {
+                className: 'gm-wt-head',
+                role: 'button',
+                tabIndex: 0,
+                'aria-expanded': !collapsed,
+                title: typeof repo.path === 'string' ? repo.path : repo.name,
+                onClick: () => onToggleChangeRepo(repoKey),
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onToggleChangeRepo(repoKey)
+                  }
+                },
+              },
+              headChildren,
+            ),
+            group.repoError ? h('div', { className: 'gm-wt-error-msg' }, `${t('repo.error')}: ${repo.error}`) : null,
+            !collapsed && group.repoError ? h('div', { className: 'gm-wt-empty' }, t('changes.empty')) : null,
+            collapsed
+              ? null
+              : ['conflicted', 'staged', 'unstaged', 'untracked'].map((scope) => {
+                  const files = group[scope]
+                  if (!Array.isArray(files) || files.length === 0) return null
+                  const labelKey = scope === 'conflicted' ? 'changes.conflicted' : WORKTREE_SCOPE_KEYS[scope]
+                  return h(
+                    'div',
+                    { className: 'gm-wt-group', key: `${repoKey}#${scope}`, 'data-gm-wt-group': scope },
+                    h('div', { className: 'gm-wt-group-title' }, t(labelKey), h('span', { className: 'gm-wt-group-count' }, String(files.length))),
+                    files.map((file) => renderChangeRow(repo, scope, file)),
+                  )
+                }),
+            !collapsed && !group.repoError && repo.filesTruncated === true
+              ? h('div', { className: 'gm-wt-note' }, t('changes.repoTruncated'))
+              : null,
+          ),
+        )
+      }
+
+      const changeChips = renderRepoChipsView({
+        t,
+        repos: changeRepos,
+        activeHiddenRepos: activeHiddenChangeRepos,
+        colors,
+        isChanges: true,
+        changeRepoFiles,
+        onToggleRepo: onToggleRepoChip,
+        onShowAll: onShowAllRepos,
+      })
+
+      const visibleFileCount = changeGroups.reduce(
+        (sum, group) => sum + group.conflicted.length + group.staged.length + group.unstaged.length + group.untracked.length,
+        0,
+      )
+      const changesSummaryParts = [
+        h(
+          'span',
+          { className: 'gm-summary-part', key: 'summary' },
+          text(t, 'changes.summary', {
+            repos: changeTotals.dirty,
+            files: changeTotals.files,
+            insertions: changeTotals.insertions,
+            deletions: changeTotals.deletions,
+          }),
+        ),
+      ]
+      if (changeTotals.clean > 0) {
+        changesSummaryParts.push(
+          h('span', { className: 'gm-summary-part', key: 'clean' }, text(t, 'changes.cleanCount', { count: changeTotals.clean })),
+        )
+      }
+
+      const changesWarnings = []
+      if (activeHiddenChangeRepos.length > 0) {
+        changesWarnings.push(h('span', { className: 'gm-meta', key: 'hidden' }, text(t, 'summary.hidden', { count: activeHiddenChangeRepos.length })))
+      }
+      if (changesData?.reposTruncated === true) {
+        changesWarnings.push(h('span', { className: 'gm-meta gm-meta-warn', key: 'repos-truncated' }, t('state.reposTruncated')))
+      }
+      if ((changesData?.reposSkipped ?? 0) > 0) {
+        changesWarnings.push(
+          h('span', { className: 'gm-meta gm-meta-warn', key: 'repos-skipped' }, text(t, 'state.reposSkipped', { count: changesData.reposSkipped })),
+        )
+      }
+      if (changesData?.truncated === true) {
+        changesWarnings.push(h('span', { className: 'gm-meta gm-meta-warn', key: 'truncated' }, t('changes.truncated')))
+      }
+      if (changesState.status === 'loading' && changesData !== null) {
+        changesWarnings.push(h('span', { className: 'gm-meta', key: 'loading' }, t('changes.loading')))
+      }
+
+      const changesBar = h(
+        'div',
+        { className: 'gm-bar' },
+        h('div', { className: 'gm-meta gm-summary' }, changesData === null ? null : changesSummaryParts),
+        changesWarnings,
+        h(
+          'div',
+          { className: 'gm-bar-right' },
+          query.trim() === ''
+            ? null
+            : h('span', { className: 'gm-meta gm-summary-filtered' }, text(t, 'summary.filtered', { count: visibleFileCount })),
+          h(
+            'div',
+            { className: 'gm-search' },
+            h('input', {
+              type: 'search',
+              value: query,
+              placeholder: t('changes.filterPlaceholder'),
+              'aria-label': t('changes.filterPlaceholder'),
+              onChange: (event) => onQueryChange(event.currentTarget.value),
+            }),
+          ),
+        ),
+      )
+
+      let changesBody
+      if (changesState.status === 'error') {
+        changesBody = h(
+          'div',
+          { className: 'gm-status gm-status-error', 'data-gm-state': 'error' },
+          text(t, 'changes.error', { message: changesState.failure ?? '' }),
+        )
+      } else if ((changesState.status === 'loading' || changesState.status === 'idle') && changesData === null) {
+        changesBody = h('div', { className: 'gm-status', 'data-gm-state': 'loading' }, t('changes.loading'))
+      } else if (changeRepos.length === 0) {
+        changesBody = h('div', { className: 'gm-status', 'data-gm-state': 'empty' }, t('changes.empty'))
+      } else if (changeGroups.length === 0) {
+        changesBody = h(
+          'div',
+          { className: 'gm-status', 'data-gm-state': query.trim() !== '' ? 'no-match' : 'empty' },
+          query.trim() !== '' ? t('changes.noMatch') : t('changes.empty'),
+        )
+      } else {
+        changesBody = h('div', { className: 'gm-list gm-changes', 'data-gm-count': changeGroups.length, ref: listRef }, changeItems)
+      }
+
+      return h(
+        'div',
+        { className: 'gm-root', 'data-gm-status': changesState.status, 'data-gm-mode': 'changes', ref: rootRef },
+        h('style', null, STYLE),
+        toolbar,
+        diffErrorBanner,
+        changesBar,
+        changeChips,
+        changesBody,
+        fetchConfirmDialog,
+        fetchToast,
+      )
+    }
+
+    /* ==================== 3. 状态控制器 (createView) ==================== */
+
     /**
      * 构造视图组件；t 以闭包传入。
      * @param {(key: string) => string} t 翻译函数。
@@ -1545,10 +3263,13 @@ window.__ModuleLoader__.load({
         const [confirmingFetch, setConfirmingFetch] = useState(false)
         const [fetchDetailsOpen, setFetchDetailsOpen] = useState(false)
         const [openDiffError, setOpenDiffError] = useState(null)
-        // 视图模式：提交历史时间线或工作区改动；首次挂载时从本地存储恢复。
+        // 视图模式：提交历史或工作区改动；首次挂载时从本地存储恢复。
         const [mode, setMode] = useState(readViewMode)
+        // 提交历史布局模式：按仓库提交树或跨仓时间线；首次挂载时从本地存储恢复。
+        const [historyLayout, setHistoryLayout] = useState(readHistoryLayout)
         const [changesState, setChangesState] = useState({ status: 'idle', data: null, failure: null, key: '' })
         const [collapsedChangeRepos, setCollapsedChangeRepos] = useState([])
+        const [collapsedTreeRepos, setCollapsedTreeRepos] = useState([])
         const viewKey = `${typeof cwd === 'string' ? cwd : ''}|${allBranches ? 'all' : 'head'}`
         const listRef = useRef(null)
         const fetchAbortRef = useRef(null)
@@ -1741,6 +3462,7 @@ window.__ModuleLoader__.load({
           refocusAfterFetchRef.current = false
           setOpenDiffError(null)
           setCollapsedChangeRepos([])
+          setCollapsedTreeRepos([])
           setChangesState({ status: 'idle', data: null, failure: null, key: '' })
           // 菜单属于旧工作区，切换 cwd 后不能继续操作旧的提交。
           setChatMenu(null)
@@ -1994,6 +3716,24 @@ window.__ModuleLoader__.load({
           return start.getTime()
         }, [timeRange])
 
+        /** 判断一条提交是否满足时间范围与关键字筛选。 */
+        const matchesCommitFilter = (commit, cutoffTime, needle) => {
+          if (cutoffTime !== null) {
+            const time = new Date(commit.committerDate || commit.date).getTime()
+            if (!Number.isFinite(time) || time < cutoffTime) return false
+          }
+          if (needle === '') return true
+          const files = Array.isArray(commit.files) ? commit.files : []
+          return (
+            commit.subject.toLowerCase().includes(needle) ||
+            commit.author.toLowerCase().includes(needle) ||
+            commit.repo.toLowerCase().includes(needle) ||
+            commit.short.toLowerCase().includes(needle) ||
+            commit.refs.toLowerCase().includes(needle) ||
+            files.some((file) => String(file).toLowerCase().includes(needle))
+          )
+        }
+
         const visible = useMemo(() => {
           const list = data?.commits ?? []
           const needle = query.trim().toLowerCase()
@@ -2002,26 +3742,43 @@ window.__ModuleLoader__.load({
           const local = []
           for (const commit of list) {
             if (hidden.has(commit.repo)) continue
-            if (cutoff !== null) {
-              const time = new Date(commit.committerDate || commit.date).getTime()
-              if (!Number.isFinite(time) || time < cutoff) continue
-            }
-            if (needle !== '') {
-              const files = Array.isArray(commit.files) ? commit.files : []
-              const hit =
-                commit.subject.toLowerCase().includes(needle) ||
-                commit.author.toLowerCase().includes(needle) ||
-                commit.repo.toLowerCase().includes(needle) ||
-                commit.short.toLowerCase().includes(needle) ||
-                commit.refs.toLowerCase().includes(needle) ||
-                files.some((file) => String(file).toLowerCase().includes(needle))
-              if (!hit) continue
-            }
+            if (!matchesCommitFilter(commit, cutoff, needle)) continue
             if (commit.remoteOnly === true) remote.push(commit)
             else local.push(commit)
           }
           return { remote, local }
         }, [data, query, activeHiddenRepos, cutoff])
+
+        const repoTreeGroups = useMemo(() => {
+          const list = data?.commits ?? []
+          const hidden = new Set(activeHiddenRepos)
+          const needle = query.trim().toLowerCase()
+          const filtering = needle !== '' || cutoff !== null
+          const hasParentData = list.some((commit) => Array.isArray(commit.parents))
+          const byRepo = new Map()
+          for (const commit of list) {
+            if (hidden.has(commit.repo)) continue
+            let bucket = byRepo.get(commit.repo)
+            if (bucket === undefined) {
+              bucket = []
+              byRepo.set(commit.repo, bucket)
+            }
+            bucket.push(commit)
+          }
+          const groups = []
+          for (const repo of repos) {
+            if (hidden.has(repo.name)) continue
+            const rawCommits = byRepo.get(repo.name) ?? []
+            const ordered = topoOrderCommits(rawCommits)
+            const graph = hasParentData && ordered.length > 0 ? buildCommitGraph(ordered) : null
+            const matched = ordered.filter((commit) => matchesCommitFilter(commit, cutoff, needle))
+            if (matched.length === 0 && (filtering || !(repos.length > 1 && typeof repo.error === 'string' && repo.error !== ''))) {
+              continue
+            }
+            groups.push({ repo, graph, commits: matched })
+          }
+          return groups
+        }, [data, repos, activeHiddenRepos, query, cutoff])
 
         const commits = useMemo(() => [...visible.remote, ...visible.local], [visible])
 
@@ -2032,7 +3789,8 @@ window.__ModuleLoader__.load({
           return (
             container.querySelector('[data-gm-head="true"]') ??
             container.querySelector('.gm-section-local') ??
-            container.querySelector('.gm-row')
+            container.querySelector('.gm-row') ??
+            container.querySelector('.gm-tree-head')
           )
         }, [])
 
@@ -2272,145 +4030,66 @@ window.__ModuleLoader__.load({
           }
         }, [])
 
-        const modeSeg = h(
-          'div',
-          { className: 'gm-mode', role: 'tablist', 'aria-label': t('mode.hint') },
-          h(
-            'button',
-            {
-              type: 'button',
-              role: 'tab',
-              className: 'gm-mode-btn',
-              'aria-selected': mode === 'history',
-              'data-gm-mode': 'history',
-              title: t('mode.historyHint'),
-              onClick: () => switchMode('history'),
-            },
-            t('mode.history'),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              role: 'tab',
-              className: 'gm-mode-btn',
-              'aria-selected': mode === 'changes',
-              'data-gm-mode': 'changes',
-              title: t('mode.changesHint'),
-              onClick: () => switchMode('changes'),
-            },
-            t('mode.changes'),
-            changesBadge === null ? null : h('span', { className: 'gm-mode-badge' }, String(changesBadge)),
-          ),
-        )
+        /** 切换提交历史布局模式（提交树 / 时间线）并持久化。 */
+        const switchHistoryLayout = useCallback((next) => {
+          setHistoryLayout(next)
+          try {
+            localStorage.setItem(HISTORY_LAYOUT_KEY, next)
+          } catch {
+            // 存储不可用时只在当前会话内切换。
+          }
+        }, [])
 
-        const branchSeg = h(
-          'div',
-          { className: 'gm-seg', role: 'group', key: 'branch-seg', title: allBranches ? t('branch.allHint') : t('branch.currentHint') },
-          h(
-            'button',
-            {
-              type: 'button',
-              'aria-pressed': !allBranches,
-              title: t('branch.currentHint'),
-              onClick: () => {
-                setAllBranches(false)
-                setExpandedKey(null)
-              },
-            },
-            t('branch.current'),
-          ),
-          h(
-            'button',
-            {
-              type: 'button',
-              'aria-pressed': allBranches,
-              title: t('branch.allHint'),
-              onClick: () => {
-                setAllBranches(true)
-                setExpandedKey(null)
-              },
-            },
-            t('branch.all'),
-          ),
-        )
+        const toggleTreeRepo = useCallback((key) => {
+          setCollapsedTreeRepos((previous) =>
+            previous.includes(key) ? previous.filter((value) => value !== key) : [...previous, key],
+          )
+        }, [])
 
-        const fetchButton = h(
-          'button',
-          {
-            type: 'button',
-            className: 'gm-tool',
-            key: 'fetch',
-            ref: fetchButtonElRef,
-            title: t('action.fetchHint'),
-            'aria-busy': fetching,
-            disabled: loading || fetching,
-            onClick: () => {
-              // 同一工作区确认后 10 分钟内直接拉取；换工作区或过期则重新询问。
-              const confirmedAt = fetchConfirmedRoots.get(cwd) ?? 0
-              if (repos.length === 0 || Date.now() - confirmedAt <= FETCH_CONFIRM_TTL_MS) {
-                runFetch()
-                return
-              }
-              lastFocusedRef.current =
-                (typeof document === 'undefined' ? null : document.activeElement) ?? fetchButtonElRef.current ?? null
-              setConfirmingFetch(true)
-            },
+        const toggleChangeRepo = useCallback((key) => {
+          setCollapsedChangeRepos((previous) =>
+            previous.includes(key) ? previous.filter((value) => value !== key) : [...previous, key],
+          )
+        }, [])
+
+        const openCommitMenu = useCallback((commit, key, triggerEl, x, y) => {
+          menuTriggerRef.current = triggerEl
+          setChatMenu({ commit, key, x, y })
+        }, [])
+
+        const handleFetchClick = useCallback(() => {
+          // 同一工作区确认后 10 分钟内直接拉取；换工作区或过期则重新询问。
+          const confirmedAt = fetchConfirmedRoots.get(cwd) ?? 0
+          if (repos.length === 0 || Date.now() - confirmedAt <= FETCH_CONFIRM_TTL_MS) {
+            runFetch()
+            return
+          }
+          lastFocusedRef.current =
+            (typeof document === 'undefined' ? null : document.activeElement) ?? fetchButtonElRef.current ?? null
+          setConfirmingFetch(true)
+        }, [cwd, repos.length, runFetch])
+
+        const toolbar = renderToolbarView({
+          t,
+          mode,
+          historyLayout,
+          allBranches,
+          changesBadge,
+          loading,
+          fetching,
+          hasCommits,
+          fetchButtonElRef,
+          onSwitchMode: switchMode,
+          onSwitchHistoryLayout: switchHistoryLayout,
+          onSetAllBranches: (next) => {
+            setAllBranches(next)
+            setExpandedKey(null)
           },
-          h(FetchGlyph),
-          fetching ? t('action.fetching') : t('action.fetch'),
-        )
-
-        const gotoHeadButton = h(
-          'button',
-          {
-            type: 'button',
-            className: 'gm-tool',
-            key: 'goto-head',
-            title: hasCommits ? t('action.gotoHead') : t('action.gotoHeadMissing'),
-            disabled: !hasCommits,
-            onClick: scrollToHead,
-          },
-          h(TargetGlyph),
-          t('action.gotoHead'),
-        )
-
-        const gotoTopButton = h(
-          'button',
-          {
-            type: 'button',
-            className: 'gm-tool',
-            key: 'goto-top',
-            title: t('action.gotoTop'),
-            onClick: scrollToTop,
-          },
-          h(TopGlyph),
-          t('action.gotoTop'),
-        )
-
-        const refreshButton = h(
-          'button',
-          {
-            type: 'button',
-            className: 'gm-tool',
-            key: 'refresh',
-            title: mode === 'changes' ? t('changes.refreshHint') : t('action.refresh'),
-            disabled: mode === 'history' && loading,
-            onClick: refresh,
-          },
-          h(RefreshGlyph),
-          t('action.refresh'),
-        )
-
-        // 历史模式保留完整工具条；改动模式只留刷新与搜索（搜索在下方 gm-bar 里）。
-        const toolbarChildren = [
-          h('div', { className: 'gm-heading', key: 'heading' }, h('span', { className: 'gm-heading-text' }, t('title'))),
-          modeSeg,
-          h('div', { className: 'gm-spacer', key: 'spacer' }),
-        ]
-        if (mode === 'history') toolbarChildren.push(branchSeg, fetchButton, gotoHeadButton, gotoTopButton)
-        toolbarChildren.push(refreshButton)
-        const toolbar = h('div', { className: 'gm-toolbar' }, toolbarChildren)
+          onFetch: handleFetchClick,
+          onGotoHead: scrollToHead,
+          onGotoTop: scrollToTop,
+          onRefresh: refresh,
+        })
 
         const diffErrorBanner =
           openDiffError === null
@@ -2448,48 +4127,15 @@ window.__ModuleLoader__.load({
                 () => setFetchDetailsOpen((value) => !value),
               )
 
-
-        // 右键菜单贴住光标；屏幕边缘时向视口内收，避免被裁掉。
-        const viewportWidth = typeof window !== 'undefined' && Number.isFinite(window.innerWidth) ? window.innerWidth : 1024
-        const viewportHeight = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 768
-        const chatMenuLayer =
-          chatMenu === null
-            ? null
-            : h(
-                'div',
-                { className: 'gm-menu-layer', onClick: closeChatMenu },
-                h(
-                  'div',
-                  {
-                    id: COMMIT_MENU_ID,
-                    className: 'gm-menu',
-                    role: 'menu',
-                    'aria-label': t('chat.menuLabel'),
-                    style: {
-                      left: `${Math.max(8, Math.min(chatMenu.x, viewportWidth - 180))}px`,
-                      top: `${Math.max(8, Math.min(chatMenu.y, viewportHeight - 48))}px`,
-                    },
-                    onClick: (event) => event.stopPropagation(),
-                    onContextMenu: (event) => event.preventDefault(),
-                  },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      role: 'menuitem',
-                      className: 'gm-menu-item',
-                      autoFocus: true,
-                      title: t('chat.addHint'),
-                      onClick: () => {
-                        const commit = chatMenu.commit
-                        closeChatMenu()
-                        attachToChat(commit)
-                      },
-                    },
-                    t('chat.add'),
-                  ),
-                ),
-              )
+        const chatMenuLayer = renderCommitMenuView({
+          t,
+          chatMenu,
+          onClose: closeChatMenu,
+          onAddToChat: (commit) => {
+            closeChatMenu()
+            attachToChat(commit)
+          },
+        })
 
         if (state.status === 'no-workspace') {
           return h(
@@ -2501,803 +4147,90 @@ window.__ModuleLoader__.load({
           )
         }
 
-        // 工作区改动视图：按仓库分组展示四类改动，与提交历史完全分开渲染。
         if (mode === 'changes') {
-          const collapsedKeys = new Set(collapsedChangeRepos)
-          const toggleChangeRepo = (key) => {
-            setCollapsedChangeRepos((previous) =>
-              previous.includes(key) ? previous.filter((value) => value !== key) : [...previous, key],
-            )
-          }
-          const renderChangeRow = (repo, scope, file) => {
-            const path = typeof file.path === 'string' ? file.path : ''
-            const rawStatus = typeof file.status === 'string' && file.status !== '' ? file.status.charAt(0) : ''
-            const status = rawStatus !== '' ? rawStatus : scope === 'untracked' ? '?' : '•'
-            const isDirectory = scope === 'untracked' && file.directory === true
-            const disabled = scope === 'conflicted' || isDirectory
-            const slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
-            const dirPart = slash > 0 ? path.slice(0, slash + 1) : ''
-            const basePart = slash >= 0 ? path.slice(slash + 1) : path
-            const counts = []
-            if ((scope === 'staged' || scope === 'unstaged') && file.binary === true) {
-              counts.push(h('span', { className: 'gm-wt-bin', key: 'bin' }, 'bin'))
-            } else if (scope === 'staged' || scope === 'unstaged') {
-              if (typeof file.insertions === 'number') {
-                counts.push(h('span', { className: 'gm-wt-add', key: 'add' }, `+${file.insertions}`))
-              }
-              if (typeof file.deletions === 'number') {
-                counts.push(h('span', { className: 'gm-wt-del', key: 'del' }, `−${file.deletions}`))
-              }
-            }
-            const activate = () => openChangeDiffSafe(repo.path || repo.name, scope, path)
-            const rowProps = {
-              className: disabled ? 'gm-wt-row gm-wt-row-disabled' : 'gm-wt-row',
-              key: `${scope}:${path}`,
-              'data-gm-wt-file': path,
-              'data-gm-wt-scope': scope,
-            }
-            if (disabled) {
-              rowProps['aria-disabled'] = true
-              rowProps.title =
-                scope === 'conflicted' ? t('changes.conflictUnsupported') : t('changes.directory')
-            } else {
-              rowProps.role = 'button'
-              rowProps.tabIndex = 0
-              rowProps.title = t('changes.openDiff')
-              rowProps.onClick = activate
-              rowProps.onKeyDown = (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault()
-                  activate()
-                }
-              }
-            }
-            return h(
-              'div',
-              rowProps,
-              h(
-                'span',
-                { className: /^[A-Z]$/.test(status) ? `gm-wt-status gm-wt-status-${status}` : 'gm-wt-status' },
-                status,
-              ),
-              h(
-                'span',
-                { className: 'gm-wt-path' },
-                dirPart === '' ? null : h('span', { className: 'gm-wt-dir' }, dirPart),
-                h('span', { className: 'gm-wt-file' }, basePart),
-              ),
-              h('span', { className: 'gm-wt-counts' }, counts),
-            )
-          }
-
-          const changeItems = []
-          for (const group of changeGroups) {
-            const repo = group.repo
-            const repoKey = repo.path ?? repo.name
-            const collapsed = collapsedKeys.has(repoKey)
-            const color = colors.get(repo.name) ?? PALETTE[0]
-            const upstream = repo.upstream
-            const totals = repo.totals ?? {}
-            const headChildren = [
-              h(CaretGlyph, { key: 'caret', collapsed }),
-              h('span', { className: 'gm-chip-dot', key: 'dot', style: { background: color } }),
-              h('span', { className: 'gm-wt-name', key: 'name', title: repo.name }, repo.name),
-            ]
-            if (repo.unborn === true) {
-              headChildren.push(h('span', { className: 'gm-badge', key: 'unborn' }, t('changes.unborn')))
-            } else if (typeof repo.branch === 'string' && repo.branch !== '') {
-              headChildren.push(h('span', { className: 'gm-branch', key: 'branch', title: repo.branch }, repo.branch))
-            }
-            headChildren.push(h('span', { className: 'gm-grow', key: 'grow' }))
-            if (upstream !== null && upstream !== undefined) {
-              headChildren.push(
-                h(
-                  'span',
-                  { className: 'gm-wt-track', key: 'track' },
-                  upstream.ahead > 0
-                    ? h(
-                        'span',
-                        { className: 'gm-up', title: text(t, 'upstream.ahead', { count: upstream.ahead }) },
-                        `↑${upstream.ahead}`,
-                      )
-                    : null,
-                  upstream.behind > 0
-                    ? h(
-                        'span',
-                        { className: 'gm-down', title: text(t, 'upstream.behind', { count: upstream.behind }) },
-                        `↓${upstream.behind}`,
-                      )
-                    : null,
-                ),
-              )
-            }
-            headChildren.push(
-              h(
-                'span',
-                { className: 'gm-wt-counts', key: 'totals' },
-                h('span', { className: 'gm-wt-add' }, `+${typeof totals.insertions === 'number' ? totals.insertions : 0}`),
-                h('span', { className: 'gm-wt-del' }, `−${typeof totals.deletions === 'number' ? totals.deletions : 0}`),
-              ),
-              h(
-                'span',
-                { className: 'gm-wt-files', key: 'files' },
-                text(t, 'changes.repoSummary', { files: changeRepoFiles(repo) }),
-              ),
-            )
-            changeItems.push(
-              h(
-                'div',
-                {
-                  className: group.repoError ? 'gm-wt-repo gm-wt-repo-error' : 'gm-wt-repo',
-                  key: repoKey,
-                  'data-gm-wt-repo': repo.name,
-                },
-                h(
-                  'div',
-                  {
-                    className: 'gm-wt-head',
-                    role: 'button',
-                    tabIndex: 0,
-                    'aria-expanded': !collapsed,
-                    title: typeof repo.path === 'string' ? repo.path : repo.name,
-                    onClick: () => toggleChangeRepo(repoKey),
-                    onKeyDown: (event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault()
-                        toggleChangeRepo(repoKey)
-                      }
-                    },
-                  },
-                  headChildren,
-                ),
-                group.repoError
-                  ? h(
-                      'div',
-                      { className: 'gm-wt-error-msg' },
-                      `${t('repo.error')}: ${repo.error}`,
-                    )
-                  : null,
-                !collapsed && group.repoError
-                  ? h('div', { className: 'gm-wt-empty' }, t('changes.empty'))
-                  : null,
-                collapsed
-                  ? null
-                  : ['conflicted', 'staged', 'unstaged', 'untracked'].map((scope) => {
-                      const files = group[scope]
-                      if (!Array.isArray(files) || files.length === 0) return null
-                      const labelKey =
-                        scope === 'conflicted' ? 'changes.conflicted' : WORKTREE_SCOPE_KEYS[scope]
-                      return h(
-                        'div',
-                        { className: 'gm-wt-group', key: `${repoKey}#${scope}`, 'data-gm-wt-group': scope },
-                        h(
-                          'div',
-                          { className: 'gm-wt-group-title' },
-                          t(labelKey),
-                          h('span', { className: 'gm-wt-group-count' }, String(files.length)),
-                        ),
-                        files.map((file) => renderChangeRow(repo, scope, file)),
-                      )
-                    }),
-                !collapsed && !group.repoError && repo.filesTruncated === true
-                  ? h('div', { className: 'gm-wt-note' }, t('changes.repoTruncated'))
-                  : null,
-              ),
-            )
-          }
-
-          const changeChips =
-            changeRepos.length === 0
-              ? null
-              : h(
-                  'div',
-                  { className: 'gm-chips' },
-                  changeRepos.map((repo) => {
-                    const shown = !activeHiddenChangeRepos.includes(repo.name)
-                    const repoError = typeof repo.error === 'string' && repo.error !== ''
-                    const tone = repoError ? ' gm-chip-error' : changeRepoFiles(repo) > 0 ? ' gm-chip-dirty' : ''
-                    return h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: `gm-chip${tone}`,
-                        key: repo.path ?? repo.name,
-                        'aria-pressed': shown,
-                        title: repoError
-                          ? `${repo.name} · ${t('repo.error')}: ${repo.error}`
-                          : `${repo.name} · ${repo.branch ?? ''}`,
-                        onClick: () => toggleRepo(repo.name),
-                      },
-                      h('span', {
-                        className: 'gm-chip-dot',
-                        style: { background: colors.get(repo.name) ?? PALETTE[0] },
-                      }),
-                      repo.name,
-                      repo.upstream === null || repo.upstream === undefined
-                        ? null
-                        : h(
-                            'span',
-                            { className: 'gm-chip-track' },
-                            repo.upstream.ahead > 0
-                              ? h(
-                                  'span',
-                                  { className: 'gm-up', title: text(t, 'upstream.ahead', { count: repo.upstream.ahead }) },
-                                  `↑${repo.upstream.ahead}`,
-                                )
-                              : null,
-                            repo.upstream.behind > 0
-                              ? h(
-                                  'span',
-                                  { className: 'gm-down', title: text(t, 'upstream.behind', { count: repo.upstream.behind }) },
-                                  `↓${repo.upstream.behind}`,
-                                )
-                              : null,
-                          ),
-                    )
-                  }),
-                  activeHiddenChangeRepos.length === 0
-                    ? null
-                    : h(
-                        'button',
-                        { type: 'button', className: 'gm-chip', onClick: () => setHiddenRepos([]) },
-                        t('chip.showAll'),
-                      ),
-                )
-
-          const visibleFileCount = changeGroups.reduce(
-            (sum, group) =>
-              sum +
-              group.conflicted.length +
-              group.staged.length +
-              group.unstaged.length +
-              group.untracked.length,
-            0,
-          )
-          const changesSummaryParts = [
-            h(
-              'span',
-              { className: 'gm-summary-part', key: 'summary' },
-              text(t, 'changes.summary', {
-                repos: changeTotals.dirty,
-                files: changeTotals.files,
-                insertions: changeTotals.insertions,
-                deletions: changeTotals.deletions,
-              }),
-            ),
-          ]
-          if (changeTotals.clean > 0) {
-            changesSummaryParts.push(
-              h(
-                'span',
-                { className: 'gm-summary-part', key: 'clean' },
-                text(t, 'changes.cleanCount', { count: changeTotals.clean }),
-              ),
-            )
-          }
-
-          const changesWarnings = []
-          if (activeHiddenChangeRepos.length > 0) {
-            changesWarnings.push(
-              h(
-                'span',
-                { className: 'gm-meta', key: 'hidden' },
-                text(t, 'summary.hidden', { count: activeHiddenChangeRepos.length }),
-              ),
-            )
-          }
-          if (changesData?.reposTruncated === true) {
-            changesWarnings.push(
-              h('span', { className: 'gm-meta gm-meta-warn', key: 'repos-truncated' }, t('state.reposTruncated')),
-            )
-          }
-          if ((changesData?.reposSkipped ?? 0) > 0) {
-            changesWarnings.push(
-              h(
-                'span',
-                { className: 'gm-meta gm-meta-warn', key: 'repos-skipped' },
-                text(t, 'state.reposSkipped', { count: changesData.reposSkipped }),
-              ),
-            )
-          }
-          if (changesData?.truncated === true) {
-            changesWarnings.push(
-              h('span', { className: 'gm-meta gm-meta-warn', key: 'truncated' }, t('changes.truncated')),
-            )
-          }
-          if (changesState.status === 'loading' && changesData !== null) {
-            changesWarnings.push(h('span', { className: 'gm-meta', key: 'loading' }, t('changes.loading')))
-          }
-
-          const changesBar = h(
-            'div',
-            { className: 'gm-bar' },
-            h('div', { className: 'gm-meta gm-summary' }, changesData === null ? null : changesSummaryParts),
-            changesWarnings,
-            h(
-              'div',
-              { className: 'gm-bar-right' },
-              query.trim() === ''
-                ? null
-                : h(
-                    'span',
-                    { className: 'gm-meta gm-summary-filtered' },
-                    text(t, 'summary.filtered', { count: visibleFileCount }),
-                  ),
-              h(
-                'div',
-                { className: 'gm-search' },
-                h('input', {
-                  type: 'search',
-                  value: query,
-                  placeholder: t('changes.filterPlaceholder'),
-                  'aria-label': t('changes.filterPlaceholder'),
-                  onChange: (event) => setQuery(event.currentTarget.value),
-                }),
-              ),
-            ),
-          )
-
-          let changesBody
-          if (changesState.status === 'error') {
-            changesBody = h(
-              'div',
-              { className: 'gm-status gm-status-error', 'data-gm-state': 'error' },
-              text(t, 'changes.error', { message: changesState.failure ?? '' }),
-            )
-          } else if ((changesState.status === 'loading' || changesState.status === 'idle') && changesData === null) {
-            changesBody = h('div', { className: 'gm-status', 'data-gm-state': 'loading' }, t('changes.loading'))
-          } else if (changeRepos.length === 0) {
-            changesBody = h('div', { className: 'gm-status', 'data-gm-state': 'empty' }, t('changes.empty'))
-          } else if (changeGroups.length === 0) {
-            changesBody = h(
-              'div',
-              { className: 'gm-status', 'data-gm-state': query.trim() !== '' ? 'no-match' : 'empty' },
-              query.trim() !== '' ? t('changes.noMatch') : t('changes.empty'),
-            )
-          } else {
-            changesBody = h(
-              'div',
-              { className: 'gm-list gm-changes', 'data-gm-count': changeGroups.length, ref: listRef },
-              changeItems,
-            )
-          }
-
-          return h(
-            'div',
-            {
-              className: 'gm-root',
-              'data-gm-status': changesState.status,
-              'data-gm-mode': 'changes',
-              ref: rootRef,
-            },
-            h('style', null, STYLE),
+          return renderWorktreeChanges({
+            t,
+            rootRef,
+            listRef,
             toolbar,
             diffErrorBanner,
-            changesBar,
-            changeChips,
-            changesBody,
             fetchConfirmDialog,
             fetchToast,
-          )
+            changesState,
+            changesData,
+            changeRepos,
+            changeGroups,
+            changeTotals,
+            activeHiddenChangeRepos,
+            collapsedChangeRepos,
+            colors,
+            query,
+            changeRepoFiles,
+            onToggleChangeRepo: toggleChangeRepo,
+            onToggleRepoChip: toggleRepo,
+            onShowAllRepos: () => setHiddenRepos([]),
+            onQueryChange: setQuery,
+            onOpenWorktreeDiff: openChangeDiffSafe,
+          })
         }
 
-        /** 渲染一条提交的详情面板。 */
-        const renderDetail = (commit) => {
-          const key = getDetailKey(commit)
-          const entry =
-            details[key] ??
-            (detailCache.has(key) ? { status: 'ready', data: detailCache.get(key) } : undefined)
-          if (entry === undefined || entry.status === 'loading') {
-            return h('div', { className: 'gm-detail gm-detail-loading', key: `${key}#d` }, t('detail.loading'))
-          }
-          if (entry.status === 'error') {
-            return h(
-              'div',
-              { className: 'gm-detail gm-detail-error', key: `${key}#d` },
-              h('span', null, text(t, 'detail.error', { message: entry.message })),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'gm-retry',
-                  onClick: (event) => {
-                    event.stopPropagation()
-                    loadDetail(key, commit, true)
-                  },
-                },
-                t('detail.retry'),
-              ),
-            )
-          }
-
-          const info = entry.data
-          const cells = []
-          const field = (label, value, mono) => {
-            cells.push(h('span', { className: 'gm-detail-key', key: `${label}#k` }, label))
-            cells.push(
-              h('span', { className: mono ? 'gm-detail-mono' : undefined, key: `${label}#v` }, value),
-            )
-          }
-          field(t('detail.hash'), info.hash, true)
-          field(t('detail.author'), `${info.author.name} <${info.author.email}>`)
-          field(t('detail.authorDate'), info.author.date)
-          if (info.committer.date !== info.author.date) {
-            field(t('detail.commitDate'), info.committer.date)
-          }
-          if (info.committer.name !== info.author.name || info.committer.email !== info.author.email) {
-            field(t('detail.committer'), `${info.committer.name} <${info.committer.email}>`)
-          }
-          if (info.refs !== '') field(t('detail.refs'), info.refs)
-          if (info.parents.length > 0) {
-            field(
-              t('detail.parents'),
-              info.parents.map((value) => value.slice(0, 10)).join('  '),
-              true,
-            )
-          }
-          field(
-            t('detail.stat'),
-            text(t, 'detail.statValue', {
-              files: info.stat.files,
-              insertions: info.stat.insertions,
-              deletions: info.stat.deletions,
-            }),
-          )
-
-          const message = info.body === '' ? info.subject : `${info.subject}\n\n${info.body}`
-
-          return h(
-            'div',
-            { className: 'gm-detail', key: `${key}#d` },
-            h('div', { className: 'gm-detail-grid' }, cells),
-            h('pre', { className: 'gm-detail-message' }, message),
-            info.merge === null || info.merge === undefined
-              ? null
-              : h(
-                  'details',
-                  { className: 'gm-merge-block' },
-                  h(
-                    'summary',
-                    { className: 'gm-merge-summary' },
-                    info.merge.truncated
-                      ? `${text(t, 'detail.mergeIntroduced', { count: info.merge.introduced.length })} (${t('detail.mergeTruncated')})`
-                      : text(t, 'detail.mergeIntroduced', { count: info.merge.introduced.length }),
-                  ),
-                  info.merge.introduced.length === 0
-                    ? h('div', { className: 'gm-detail-empty' }, t('detail.mergeNone'))
-                    : h(
-                        'ul',
-                        { className: 'gm-merge-list' },
-                        info.merge.introduced.map((item) =>
-                          h(
-                            'li',
-                            { className: 'gm-merge-item', key: item.hash },
-                            h('span', { className: 'gm-merge-date' }, formatTime(item.committerDate || item.date)),
-                            h('span', { className: 'gm-merge-subject', title: item.subject }, item.subject),
-                            h('span', { className: 'gm-merge-hash' }, item.short),
-                          ),
-                        ),
-                      ),
-                ),
-            h('div', { className: 'gm-detail-files-head' }, t('detail.files')),
-            info.files.length === 0
-              ? h('div', { className: 'gm-detail-empty' }, info.filesTruncated
-                ? text(t, 'detail.filesTruncated', { count: 0 }) : t('detail.noFiles'))
-              : h(
-                  'ul',
-                  { className: 'gm-detail-files' },
-                  [
-                    ...info.files.slice(0, FILES_RENDER_LIMIT).map((file) =>
-                      h(
-                        'li',
-                        { className: 'gm-file', key: file.path },
-                        h(
-                          'span',
-                          { className: `gm-file-status gm-file-${file.status.charAt(0)}`, title: file.status },
-                          file.status.charAt(0),
-                        ),
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'gm-file-path gm-file-open',
-                            title: t('diff.open'),
-                            onClick: (event) => {
-                              event.stopPropagation()
-                              openDiffSafe(repoPaths.get(commit.repo) ?? '', commit.hash, file.path)
-                            },
-                          },
-                          file.path,
-                        ),
-                        h('span', { className: 'gm-file-num' }, file.insertions === null ? 'bin' : `+${file.insertions}`),
-                        h('span', { className: 'gm-file-del' }, file.deletions === null ? '' : `−${file.deletions}`),
-                      ),
-                    ),
-                    info.filesTruncated === true || info.files.length > FILES_RENDER_LIMIT
-                      ? h(
-                          'li',
-                          { className: 'gm-detail-empty', key: 'files-truncated' },
-                          text(t, 'detail.filesTruncated', {
-                            count: Math.min(info.files.length, FILES_RENDER_LIMIT),
-                          }),
-                        )
-                      : null,
-                  ].filter(Boolean),
-                ),
-          )
-        }
-
-        // 单仓库时在行首渲染提交树；查询/时间筛选期间保留占位宽度但隐藏连线，避免行在输入时左右跳动。
-        // 旧版 Host 不返回 parents：此时不画树，避免出现只有节点没有连线的误导性画面。
-        const hasParentData =
-          Array.isArray(data?.commits) && data.commits.some((commit) => Array.isArray(commit.parents))
-        let graphSequence = null
-        if (repos.length === 1 && hasParentData) {
-          const remoteCommits = []
-          const localCommits = []
-          for (const commit of data?.commits ?? []) {
-            if (activeHiddenRepos.includes(commit.repo)) continue
-            if (commit.remoteOnly === true) remoteCommits.push(commit)
-            else localCommits.push(commit)
-          }
-          graphSequence = [
-            ...(collapsedRemote ? [] : remoteCommits),
-            ...(collapsedLocal ? [] : localCommits),
-          ]
-        }
-        const graphLayout = graphSequence === null ? null : computeCommitGraph(graphSequence)
-        const graphWidth =
-          graphLayout === null ? 0 : Math.min(graphLayout.maxLanes, GRAPH_MAX_LANES) * GRAPH_LANE_WIDTH + 2
-        const graphVisible = graphLayout !== null && query.trim() === '' && timeRange === 'all'
-        const graphIndex = new Map()
-        if (graphSequence !== null) {
-          graphSequence.forEach((commit, index) => graphIndex.set(`${commit.repo}:${commit.hash}`, index))
-        }
-
-        const items = []
-        const pushRow = (commit) => {
-          const key = getDetailKey(commit)
-          const expanded = expandedKey === key
-          const commitGraphIndex = graphVisible ? graphIndex.get(`${commit.repo}:${commit.hash}`) : undefined
-          const graphRow =
-            graphVisible && commitGraphIndex !== undefined ? graphLayout.rows[commitGraphIndex] : null
-          const pending = pendingExpandKey === key
-          const menuOpen = chatMenu !== null && chatMenu.key === key
+        const isTreeLayout = historyLayout === 'tree'
+        const filtering = query.trim() !== '' || timeRange !== 'all'
+        const buildCommitRow = (commit, graphLayout) => {
+          const detailKey = getDetailKey(commit)
+          const expanded = expandedKey === detailKey
+          const pending = pendingExpandKey === detailKey
+          const menuOpen = chatMenu !== null && chatMenu.key === detailKey
           const color = colors.get(commit.repo) ?? PALETTE[0]
           const source = branchLabel(commit, repoInfo.get(commit.repo), allBranches)
           const refs = extraRefs(commit.refs, source)
-          const activate = () => toggleCommit(commit)
-          items.push(
-            h(
-              'div',
-              { className: 'gm-item', key },
-              h(
-                'div',
-                {
-                  className: [
-                    'gm-row',
-                    graphLayout === null ? '' : 'gm-row-graph',
-                    expanded ? 'gm-row-open' : '',
-                    pending ? 'gm-row-pending' : '',
-                    commit.remoteOnly === true ? 'gm-row-remote' : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' '),
-                  role: 'button',
-                  tabIndex: 0,
-                  'aria-expanded': menuOpen ? true : expanded,
-                  'aria-busy': pending ? 'true' : undefined,
-                  'aria-haspopup': 'menu',
-                  'aria-controls': menuOpen ? COMMIT_MENU_ID : undefined,
-                  title: `${commit.remoteOnly === true ? t('badge.remoteHint') : t('detail.expand')} · ${t('chat.menuHint')}`,
-                  onClick: activate,
-                  onKeyDown: (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault()
-                      activate()
-                      return
-                    }
-                    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-                      event.preventDefault()
-                      // 键盘没有光标坐标，改为贴在当前行下方；没有 DOM 时回退到左上角。
-                      const rect = typeof event.currentTarget?.getBoundingClientRect === 'function'
-                        ? event.currentTarget.getBoundingClientRect()
-                        : null
-                      menuTriggerRef.current = event.currentTarget ?? null
-                      setChatMenu({
-                        commit,
-                        key,
-                        x: rect === null ? 0 : rect.left + 8,
-                        y: rect === null ? 0 : rect.bottom + 4,
-                      })
-                    }
-                  },
-                  onContextMenu: (event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    menuTriggerRef.current = event.currentTarget ?? null
-                    setChatMenu({
-                      commit,
-                      key,
-                      x: Number.isFinite(event.clientX) ? event.clientX : 0,
-                      y: Number.isFinite(event.clientY) ? event.clientY : 0,
-                    })
-                  },
-                  'data-gm-repo': commit.repo,
-                  'data-gm-head': isHeadRef(commit.refs) ? 'true' : undefined,
-                },
-                graphLayout === null
-                  ? null
-                  : h(
-                      'span',
-                      { className: 'gm-graph', style: { width: `${graphWidth}px` }, 'aria-hidden': 'true' },
-                      graphRow === null ? null : renderCommitGraph(graphRow, graphWidth, graphLayout.maxLanes),
-                    ),
-                h('span', { className: 'gm-rail', style: { background: color } }),
-                h(
-                  'div',
-                  { className: 'gm-main' },
-                  h(
-                    'div',
-                    { className: 'gm-line1' },
-                    h('span', { className: 'gm-repo', style: { color }, title: commit.repo }, commit.repo),
-                    h('span', { className: 'gm-subject' }, commit.subject),
-                    h(
-                      'span',
-                      {
-                        className: 'gm-time',
-                        title: `${t('detail.authorDate')} ${commit.date} / ${t('detail.commitDate')} ${commit.committerDate}`,
-                      },
-                      formatTime(commit.committerDate || commit.date),
-                    ),
-                  ),
-                  h(
-                    'div',
-                    { className: 'gm-line2' },
-                    source === '' ? null : h('span', { className: 'gm-branch', title: source }, source),
-                    isHeadRef(commit.refs)
-                      ? h('span', { className: 'gm-badge gm-badge-head', title: t('badge.headHint') }, t('badge.head'))
-                      : null,
-                    commit.parentCount > 1
-                      ? h(
-                          'span',
-                          { className: 'gm-merge', title: text(t, 'detail.merge', { count: commit.parentCount }) },
-                          'merge',
-                        )
-                      : null,
-                    refs === '' ? null : h('span', { className: 'gm-refs', title: commit.refs }, refs),
-                    h('span', { className: 'gm-author', title: commit.author }, commit.author),
-                    h('span', { className: 'gm-hash', title: commit.hash }, commit.short),
-                    pending
-                      ? h('span', {
-                          className: 'gm-row-busy',
-                          key: 'busy',
-                          title: t('detail.loading'),
-                          'aria-label': t('detail.loading'),
-                        })
-                      : null,
-                  ),
-                ),
-              ),
-              expanded ? renderDetail(commit) : null,
-            ),
-          )
+          const hasGraphGutter = isTreeLayout && graphLayout !== null
+          const graphWidth = hasGraphGutter
+            ? Math.min(graphLayout.maxLanes, GRAPH_MAX_LANES) * GRAPH_LANE_WIDTH + 2
+            : 0
+          const graphLaneCount = hasGraphGutter ? graphLayout.maxLanes : 0
+          const hashKey = typeof commit.hash === 'string' ? commit.hash.toLowerCase() : ''
+          const graphIdx = hasGraphGutter && !filtering && hashKey !== '' ? graphLayout.indexByHash.get(hashKey) : undefined
+          const graphRow = graphIdx !== undefined ? graphLayout.rows[graphIdx] : null
+          const detailEntry =
+            details[detailKey] ??
+            (detailCache.has(detailKey) ? { status: 'ready', data: detailCache.get(detailKey) } : undefined)
+
+          return renderCommitRowItem({
+            t,
+            commit,
+            detailKey,
+            expanded,
+            pending,
+            menuOpen,
+            color,
+            source,
+            refs,
+            hasGraphGutter,
+            graphRow,
+            graphWidth,
+            graphLaneCount,
+            showRepoLabel: !isTreeLayout,
+            showRemoteBadge: isTreeLayout,
+            detailEntry,
+            repoPath: repoPaths.get(commit.repo) ?? '',
+            onToggle: toggleCommit,
+            onOpenMenu: openCommitMenu,
+            onRetryDetail: (targetKey, targetCommit) => loadDetail(targetKey, targetCommit, true),
+            onOpenDiff: openDiffSafe,
+          })
         }
 
-        if (visible.remote.length > 0) {
-          items.push(
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'gm-section gm-section-remote',
-                key: 'sec-remote',
-                'aria-expanded': !collapsedRemote,
-                onClick: () => setCollapsedRemote((value) => !value),
-              },
-              h(CaretGlyph, { collapsed: collapsedRemote }),
-              text(t, 'section.remote', { count: visible.remote.length }),
-            ),
-          )
-          if (!collapsedRemote) for (const commit of visible.remote) pushRow(commit)
-        }
-        if (visible.local.length > 0) {
-          items.push(
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'gm-section gm-section-local',
-                key: 'sec-local',
-                'aria-expanded': !collapsedLocal,
-                onClick: () => setCollapsedLocal((value) => !value),
-              },
-              h(CaretGlyph, { collapsed: collapsedLocal }),
-              allBranches ? t('section.all') : t('section.local'),
-            ),
-          )
-          if (!collapsedLocal) for (const commit of visible.local) pushRow(commit)
-        }
-
-        if (items.length > 0 && (canLoadMore || noMoreCommits)) {
-          items.push(
-            h(
-              'div',
-              { className: 'gm-load-more', key: 'load-more' },
-              noMoreCommits
-                ? t('list.allLoaded')
-                : h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'gm-load-more-btn',
-                      'data-gm-load-more': 'true',
-                      disabled: loading,
-                      onClick: loadMore,
-                    },
-                    loading ? t('list.loadingMore') : t('list.loadMore'),
-                  ),
-            ),
-          )
-        }
-
-        const chips =
-          repos.length === 0
-            ? null
-            : h(
-                'div',
-                { className: 'gm-chips' },
-                repos.map((repo) => {
-                  const shown = !activeHiddenRepos.includes(repo.name)
-                  const repoError = typeof repo.error === 'string' && repo.error !== ''
-                  const tone = repoError
-                    ? ' gm-chip-error'
-                    : repo.dirty === null || repo.dirty === undefined
-                      ? ' gm-chip-unknown'
-                      : repo.dirty
-                        ? ' gm-chip-dirty'
-                        : ''
-                  return h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: `gm-chip${tone}`,
-                      key: repo.path,
-                      'aria-pressed': shown,
-                      title:
-                        repoError
-                          ? `${repo.name} · ${t('repo.error')}: ${repo.error}`
-                          : `${repo.name} · ${repo.branch}`,
-                      onClick: () => toggleRepo(repo.name),
-                    },
-                    h('span', { className: 'gm-chip-dot', style: { background: colors.get(repo.name) ?? PALETTE[0] } }),
-                    repo.name,
-                    repo.upstream === null || repo.upstream === undefined
-                      ? null
-                      : h(
-                          'span',
-                          { className: 'gm-chip-track' },
-                          repo.upstream.ahead > 0
-                            ? h(
-                                'span',
-                                { className: 'gm-up', title: text(t, 'upstream.ahead', { count: repo.upstream.ahead }) },
-                                `↑${repo.upstream.ahead}`,
-                              )
-                            : null,
-                          repo.upstream.behind > 0
-                            ? h(
-                                'span',
-                                { className: 'gm-down', title: text(t, 'upstream.behind', { count: repo.upstream.behind }) },
-                                `↓${repo.upstream.behind}`,
-                              )
-                            : null,
-                        ),
-                  )
-                }),
-                activeHiddenRepos.length === 0
-                  ? null
-                  : h('button', { type: 'button', className: 'gm-chip', onClick: () => setHiddenRepos([]) }, t('chip.showAll')),
-              )
+        const chips = renderRepoChipsView({
+          t,
+          repos,
+          activeHiddenRepos,
+          colors,
+          isChanges: false,
+          changeRepoFiles,
+          onToggleRepo: toggleRepo,
+          onShowAll: () => setHiddenRepos([]),
+        })
 
         let body
         if (state.status === 'error') {
@@ -3310,121 +4243,77 @@ window.__ModuleLoader__.load({
           body = h('div', { className: 'gm-status', 'data-gm-state': 'loading' }, t('state.loading'))
         } else if (repos.length === 0) {
           body = h('div', { className: 'gm-status', 'data-gm-state': 'empty' }, t('state.empty'))
-        } else if (items.length === 0) {
-          body = h('div', { className: 'gm-status', 'data-gm-state': 'no-match' }, t('state.noMatch'))
+        } else if (isTreeLayout) {
+          body = renderRepoTreeHistory({
+            t,
+            repoGroups: repoTreeGroups,
+            singleRepoWorkspace: repos.length === 1,
+            collapsedTreeRepos,
+            onToggleTreeRepo: toggleTreeRepo,
+            onOpenChanges: () => switchMode('changes'),
+            colors,
+            canLoadMore,
+            noMoreCommits,
+            loading,
+            onLoadMore: loadMore,
+            listRef,
+            onScroll: handleListScroll,
+            buildRow: buildCommitRow,
+          })
         } else {
-          body = h('div', { className: 'gm-list', 'data-gm-count': items.length, ref: listRef, onScroll: handleListScroll }, items)
+          body = renderTimelineHistory({
+            t,
+            visible,
+            allBranches,
+            collapsedRemote,
+            collapsedLocal,
+            onToggleRemote: () => setCollapsedRemote((value) => !value),
+            onToggleLocal: () => setCollapsedLocal((value) => !value),
+            canLoadMore,
+            noMoreCommits,
+            loading,
+            onLoadMore: loadMore,
+            listRef,
+            onScroll: handleListScroll,
+            buildRow: buildCommitRow,
+          })
         }
 
-        const unknownStatusCount = repos.filter(
-          (repo) => repo.dirty === null || repo.dirty === undefined || (typeof repo.error === 'string' && repo.error !== ''),
-        ).length
-        const summaryParts = [
-          h('span', { className: 'gm-summary-part', key: 'repos' }, text(t, 'summary.repos', { count: repos.length })),
-          h('span', { className: 'gm-summary-part', key: 'commits' }, text(t, 'summary.commits', { count: data?.total ?? 0 })),
-        ]
-        if (unknownStatusCount > 0) {
-          summaryParts.push(
-            h(
-              'span',
-              { className: 'gm-summary-part', key: 'unknown' },
-              text(t, 'summary.unknown', { count: unknownStatusCount }),
-            ),
-          )
-        } else if (dirtyCount === 0) {
-          summaryParts.push(h('span', { className: 'gm-summary-part', key: 'clean' }, t('summary.clean')))
-        } else {
-          summaryParts.push(
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'gm-summary-part gm-summary-link',
-                key: 'dirty',
-                role: 'button',
-                tabIndex: 0,
-                title: t('mode.changesHint'),
-                'data-gm-dirty-link': 'true',
-                onClick: () => switchMode('changes'),
-                onKeyDown: (event) => {
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault()
-                    switchMode('changes')
-                  }
-                },
-              },
-              text(t, 'summary.dirty', { count: dirtyCount }),
-            ),
-          )
-        }
+        const shownCount = isTreeLayout
+          ? repoTreeGroups.reduce((sum, group) => sum + group.commits.length, 0)
+          : commits.length
+
+        const historyBar = renderHistoryBarView({
+          t,
+          data,
+          repos,
+          dirtyCount,
+          activeHiddenRepos,
+          loading,
+          timeRange,
+          query,
+          shownCount,
+          onSwitchChanges: () => switchMode('changes'),
+          onTimeRangeChange: setTimeRange,
+          onQueryChange: setQuery,
+        })
 
         return h(
           'div',
-          { className: 'gm-root', 'data-gm-status': state.status, 'data-gm-mode': 'history', ref: rootRef },
+          {
+            className: 'gm-root',
+            'data-gm-status': state.status,
+            'data-gm-mode': 'history',
+            'data-gm-history-layout': historyLayout,
+            ref: rootRef,
+          },
           h('style', null, STYLE),
           toolbar,
           fetchConfirmDialog,
           chatMenuLayer,
           diffErrorBanner,
           fetchToast,
-          h(
-            'div',
-            { className: 'gm-bar' },
-            h('div', { className: 'gm-meta gm-summary' }, data === null ? null : summaryParts),
-            activeHiddenRepos.length > 0
-              ? h('span', { className: 'gm-meta' }, text(t, 'summary.hidden', { count: activeHiddenRepos.length }))
-              : null,
-            data?.reposTruncated === true
-              ? h('span', { className: 'gm-meta gm-meta-warn' }, t('state.reposTruncated'))
-              : null,
-            (data?.reposSkipped ?? 0) > 0
-              ? h(
-                  'span',
-                  { className: 'gm-meta gm-meta-warn' },
-                  text(t, 'state.reposSkipped', { count: data.reposSkipped }),
-                )
-              : null,
-            data?.truncated === true
-              ? h('span', { className: 'gm-meta gm-meta-warn' }, t('state.truncated'))
-              : null,
-            loading && data !== null ? h('span', { className: 'gm-meta' }, t('state.loading')) : null,
-            h(
-              'div',
-              { className: 'gm-bar-right' },
-              h(
-                'select',
-                {
-                  className: 'gm-range',
-                  value: timeRange,
-                  'aria-label': t('range.label'),
-                  title: t('range.label'),
-                  onChange: (event) => setTimeRange(event.currentTarget.value),
-                },
-                h('option', { value: 'all', key: 'all' }, t('range.all')),
-                h('option', { value: 'today', key: 'today' }, t('range.today')),
-                h('option', { value: '3d', key: '3d' }, t('range.3d')),
-                h('option', { value: '7d', key: '7d' }, t('range.7d')),
-              ),
-              query.trim() === ''
-                ? null
-                : h(
-                    'span',
-                    { className: 'gm-meta gm-summary-filtered' },
-                    text(t, 'summary.filtered', { count: items.length }),
-                  ),
-              h(
-                'div',
-                { className: 'gm-search' },
-                h('input', {
-                  type: 'search',
-                  value: query,
-                  placeholder: t('filter.placeholder'),
-                  'aria-label': t('filter.placeholder'),
-                  onChange: (event) => setQuery(event.currentTarget.value),
-                }),
-              ),
-            ),
-          ),
+          historyBar,
           chips,
           body,
         )

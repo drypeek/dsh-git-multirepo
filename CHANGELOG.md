@@ -2,16 +2,17 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 0.3.0 — 2026-12-03
 
 ### Added
 
-- **Commit graph in single-repository workspaces.** When the workspace contains exactly one repository, the history view draws a lane graph for branches, merges and separate lines of work. It works on the loaded commit window and steps aside only while a search or date filter is applied, keeping its gutter so rows do not jump.
+- **Dual commit history layouts: Commit tree & Timeline.** Commit history now defaults to **Commit tree** — single-repository workspaces render a full topological lane graph directly, and multi-repository workspaces group commits per repository so each repo gets its own clean, independent commit graph. Switch to **Timeline** anytime for a flat chronological cross-repo feed. The edge-based graph engine repairs inverted timestamps, assigns stable per-branch colors, avoids slot-reuse artifacts, marks out-of-window parents with dashed stubs, and keeps vertical tree tracks running continuously alongside expanded commit details.
 - **Changed-file search.** The commit filter now also matches the names of files changed by each commit (up to 24 files per commit, carried with the loaded window).
 - **Paged history.** Scrolling to the bottom of the commit list (or using **Load more**) loads older commits, up to 500 per repository; a footer reports when everything is loaded, so the commit graph is no longer limited to the first 40 commits.
 
 ### Changed
 
+- **All-branches mode** now queries `--branches --remotes` (plus detached `HEAD` when applicable) instead of `--all`, excluding internal references such as DSH `refs/agents/*` checkpoints and `refs/stash`.
 - The search box is pinned to the right edge of the history and working-tree bars, and the “shown” count sits just to its left. Typing a query no longer inserts text into the left summary, so the left side of the bar stays still.
 - Add to chat no longer renders a status line in the Git view after inserting a commit reference. Insertion succeeds or fails silently, so the commit list layout stays stable.
 

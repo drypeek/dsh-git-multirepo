@@ -6,6 +6,7 @@ import vm from 'node:vm'
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 const VIEW_MODE_STORAGE_KEY = 'dsh-git-multirepo:view-mode:v1'
+const HISTORY_LAYOUT_STORAGE_KEY = 'dsh-git-multirepo:history-layout:v1'
 const TAB_PARAMS_STORAGE_KEY = 'dsh-git-multirepo:tab-params:v1'
 
 function sameDeps(left, right) {
@@ -1895,9 +1896,10 @@ test('single-repository history renders a commit graph and keeps its gutter whil
   renderer.unmount()
 })
 
-test('multi-repository history stays a flat list without a graph gutter', async () => {
+test('multi-repository history renders per-repo commit trees and switches to flat timeline', async () => {
   const requests = []
-  const client = loadClient(requestFetch(requests))
+  const storage = new Map()
+  const client = loadClient(requestFetch(requests), storage)
   const renderer = new HookRenderer(client.view, null)
   renderer.cwd = 'C:/multi-workspace'
   renderer.props = viewProps(renderer)
@@ -1908,7 +1910,7 @@ test('multi-repository history stays a flat list without a graph gutter', async 
       root,
       [
         { name: 'one', path: `${root}/one`, branch: 'main', dirty: false, upstream: null, error: null },
-        { name: 'two', path: `${root}/two`, branch: 'main', dirty: false, upstream: null, error: null },
+        { name: 'two', path: `${root}/two`, branch: 'dev', dirty: true, upstream: null, error: null },
       ],
       [
         commitValue('one', 'd'.repeat(40), 'ONE SUBJECT', []),
@@ -1917,8 +1919,114 @@ test('multi-repository history stays a flat list without a graph gutter', async 
     ),
   )
   await renderer.flush()
+
+  // 默认处于提交树模式：每个仓库各自渲染分组卡片与独立的提交树。
+  const rootNode = findOne(renderer.tree, (node) => node.props?.className === 'gm-root')
+  assert.equal(rootNode.props['data-gm-history-layout'], 'tree')
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-tree-repo').length, 2)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length, 2)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-repo').length, 0)
+
+  // 点击工具栏「时间线」切到平铺时间线模式，去掉提交树与分组卡片。
+  const timelineBtn = findOne(
+    renderer.tree,
+    (node) => node.type === 'button' && node.props?.['data-gm-history-layout'] === 'timeline',
+  )
+  assert.ok(timelineBtn)
+  timelineBtn.props.onClick()
+  await renderer.flush()
+
+  const nextRoot = findOne(renderer.tree, (node) => node.props?.className === 'gm-root')
+  assert.equal(nextRoot.props['data-gm-history-layout'], 'timeline')
+  assert.equal(storage.get(HISTORY_LAYOUT_STORAGE_KEY), 'timeline')
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-tree-repo').length, 0)
   assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length, 0)
   assert.equal(findAll(renderer.tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('gm-row-graph')).length, 0)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-repo').length, 2)
+  renderer.unmount()
+})
+
+test('history layout restores from local storage with invalid values falling back to tree', async () => {
+  for (const [stored, expected] of [['bogus', 'tree'], ['timeline', 'timeline']]) {
+    const requests = []
+    const client = loadClient(requestFetch(requests), new Map([[HISTORY_LAYOUT_STORAGE_KEY, stored]]))
+    const renderer = new HookRenderer(client.view, null)
+    renderer.cwd = `C:/layout-${expected}`
+    renderer.props = viewProps(renderer)
+    renderer.render()
+    deferredRequest(requests, 'state', renderer.cwd).resolve(stateValue(renderer.cwd, 'ONE', 'a'.repeat(40)))
+    await renderer.flush()
+    const root = findOne(renderer.tree, (node) => node.props?.className === 'gm-root')
+    assert.equal(root.props['data-gm-history-layout'], expected)
+    renderer.unmount()
+  }
+})
+
+test('commit graph repairs inverted topology, draws merge/convergence curves cleanly and keeps detail continuity', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/topo-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+
+  const hashM = '1'.repeat(40)
+  const hashP1 = '2'.repeat(40)
+  const hashB1 = '3'.repeat(40)
+  const hashBase = '4'.repeat(40)
+  const hashMissing = '5'.repeat(40)
+
+  // 故意把公共祖先 hashBase 放到子提交 hashB1 前面（模拟时间戳倒挂）
+  deferredRequest(requests, 'state', root).resolve(
+    stateFor(
+      root,
+      [{ name: 'repo', path: `${root}/repo`, branch: 'main', dirty: false, upstream: null, error: null }],
+      [
+        commitValue('repo', hashM, 'MERGE M', [hashP1, hashB1]),
+        commitValue('repo', hashP1, 'MAIN P1', [hashBase]),
+        commitValue('repo', hashBase, 'BASE COMMIT', [hashMissing]),
+        commitValue('repo', hashB1, 'BRANCH B1', [hashBase]),
+      ],
+    ),
+  )
+  await renderer.flush()
+
+  // 1) 拓扑保序：BASE COMMIT 必须排在 MAIN P1 和 BRANCH B1 之后
+  const rows = findAll(renderer.tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('gm-row'))
+  const subjects = rows.map((row) => textContent(findOne(row, (n) => n.props?.className === 'gm-subject')))
+  assert.deepEqual(subjects, ['MERGE M', 'MAIN P1', 'BRANCH B1', 'BASE COMMIT'])
+
+  // 2) MERGE M：第二父提交 B1 应只画分叉曲线（out-curve-*），不出现多出来的垂直毛刺线
+  const mergeSvg = findOne(rows[0], (node) => node.type === 'svg' && node.props?.className === 'gm-graph-core')
+  const mergePaths = findAll(mergeSvg, (node) => node.type === 'path')
+  assert.ok(mergePaths.some((p) => String(p.props.key).startsWith('out-curve-')))
+  assert.equal(mergePaths.filter((p) => String(p.props.key).startsWith('pass-')).length, 0)
+
+  // 3) BRANCH B1：分支底端优雅弯回主干泳道（out-curve-*），不占着多余列向下拖尾
+  const branchSvg = findOne(rows[2], (node) => node.type === 'svg' && node.props?.className === 'gm-graph-core')
+  const branchPaths = findAll(branchSvg, (node) => node.type === 'path')
+  assert.ok(branchPaths.some((p) => String(p.props.key).startsWith('out-curve-')), 'branch closes cleanly back into main lane')
+
+  // 4) BASE COMMIT：窗口外父提交应画虚线收尾
+  const baseSvg = findOne(rows[3], (node) => node.type === 'svg' && node.props?.className === 'gm-graph-core')
+  const basePaths = findAll(baseSvg, (node) => node.type === 'path')
+  assert.ok(basePaths.some((p) => p.props.strokeDasharray === '2.5 2.5'), 'missing parent draws dashed truncated line')
+
+  // 5) 展开 MAIN P1 详情：左侧应渲染 .gm-graph-continuation 贯穿轨道，保证提交树不断裂
+  rows[1].props.onClick()
+  await renderer.flush()
+  const commitReq = requests.find((entry) => entry.kind === 'commit')
+  assert.ok(commitReq)
+  commitReq.resolve(detailValue(hashP1, 'MAIN P1'))
+  await renderer.flush()
+
+  const detailWrap = findOne(renderer.tree, (node) => node.props?.className === 'gm-detail-row gm-detail-row-graph')
+  assert.ok(detailWrap, 'expanded detail renders inside a graph-aligned flex wrapper')
+  const continuation = findOne(detailWrap, (node) => node.props?.className === 'gm-graph-continuation')
+  assert.ok(continuation, 'expanded detail keeps graph continuation gutter')
+  assert.ok(findAll(continuation, (node) => node.props?.className === 'gm-graph-track').length >= 2, 'both continuing lanes run along expanded detail')
+
   renderer.unmount()
 })
 
