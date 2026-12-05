@@ -910,3 +910,114 @@ test('all-branches state includes branches and detached HEAD while excluding ref
   assert.ok(!subjects.includes('Agent host session fake - turn 1'), 'refs/agents must be excluded')
   assert.ok(!subjects.includes('On feature: fake stash'), 'refs/stash must be excluded')
 })
+
+test('untracked diff refuses .git metadata, tracked files and gitignored files', async () => {
+  const repo = fixture()
+  writeFileSync(path.join(repo, '.gitignore'), '.env\n')
+  g(repo, ['add', '.gitignore'])
+  g(repo, ['commit', '-qm', 'add gitignore'])
+  writeFileSync(path.join(repo, '.env'), 'SECRET=1\n')
+  writeFileSync(path.join(repo, 'note.txt'), 'hello\n')
+  const call = host([repo])
+
+  const gitConfig = await call('worktree-diff', { repo, scope: 'untracked', file: '.git/config' })
+  assert.equal(gitConfig.status, 404)
+  assert.equal(gitConfig.data.error, 'patch-not-found')
+
+  const tracked = await call('worktree-diff', { repo, scope: 'untracked', file: 'file.txt' })
+  assert.equal(tracked.status, 404)
+  assert.equal(tracked.data.error, 'patch-not-found')
+
+  const ignored = await call('worktree-diff', { repo, scope: 'untracked', file: '.env' })
+  assert.equal(ignored.status, 404)
+  assert.equal(ignored.data.error, 'patch-not-found')
+
+  const untracked = await call('worktree-diff', { repo, scope: 'untracked', file: 'note.txt' })
+  assert.equal(untracked.status, 200)
+  assert.equal(untracked.data.additions, 1)
+})
+
+test('commit and patch routes reject non-commit object hashes', async () => {
+  const repo = fixture()
+  const blobHash = g(repo, ['rev-parse', 'HEAD:file.txt'])
+  const treeHash = g(repo, ['rev-parse', 'HEAD^{tree}'])
+  const call = host([repo])
+
+  const blobCommit = await call('commit', { repo, hash: blobHash })
+  assert.equal(blobCommit.status, 404)
+  assert.equal(blobCommit.data.error, 'commit-not-found')
+
+  const treeCommit = await call('commit', { repo, hash: treeHash })
+  assert.equal(treeCommit.status, 404)
+  assert.equal(treeCommit.data.error, 'commit-not-found')
+
+  const blobPatch = await call('patch', { repo, hash: blobHash, file: 'file.txt' })
+  assert.equal(blobPatch.status, 404)
+  assert.equal(blobPatch.data.error, 'patch-not-found')
+})
+
+test('branches starting with HEAD keep their full name in state and worktree', async () => {
+  const repo = fixture()
+  g(repo, ['checkout', '-qb', 'HEAD-feature'])
+  writeFileSync(path.join(repo, 'file.txt'), 'changed on HEAD-feature\n')
+  const call = host([repo])
+
+  const state = await call('state', { root: repo })
+  assert.equal(state.status, 200)
+  assert.equal(state.data.repos[0].branch, 'HEAD-feature')
+
+  const worktree = await call('worktree', { root: repo })
+  assert.equal(worktree.status, 200)
+  assert.equal(worktree.data.repos[0].branch, 'HEAD-feature')
+})
+
+test('fetch honours depth parameter and reports workspace-relative display names', async () => {
+  const container = path.join(root, `fetch-depth-${next++}`)
+  const deepPath = path.join(container, 'a', 'b', 'c', 'd', 'deep-repo')
+  mkdirSync(path.dirname(deepPath), { recursive: true })
+  const deepRepo = fixtureAt(deepPath)
+  const call = host([container])
+
+  const shallow = await call('fetch', { root: container }, { method: 'POST' })
+  assert.equal(shallow.status, 200)
+  assert.equal(shallow.data.results.length, 0)
+
+  const deep = await call('fetch', { root: container, depth: '5' }, { method: 'POST' })
+  assert.equal(deep.status, 200)
+  assert.equal(deep.data.results.length, 1)
+  assert.equal(deep.data.results[0].name, 'a/b/c/d/deep-repo')
+  assert.equal(deep.data.results[0].path, realpathSync.native(deepRepo))
+})
+
+test('agent tools isolate nested registered workspaces regardless of order and return merge metadata', async () => {
+  const parent = path.join(root, `nested-ws-${next++}`)
+  mkdirSync(parent, { recursive: true })
+  const child = fixtureAt(path.join(parent, 'child'))
+  const sibling = fixtureAt(path.join(parent, 'sibling'))
+
+  // Create a merge commit in child so git_multirepo_commit returns merge.introduced.
+  g(child, ['checkout', '-qb', 'feat'])
+  writeFileSync(path.join(child, 'feat.txt'), 'feat\n')
+  g(child, ['add', '.'])
+  g(child, ['commit', '-qm', 'feat commit'])
+  g(child, ['checkout', '-q', '-'])
+  writeFileSync(path.join(child, 'main.txt'), 'main\n')
+  g(child, ['add', '.'])
+  g(child, ['commit', '-qm', 'main commit'])
+  g(child, ['merge', '--no-ff', 'feat', '-m', 'merge feat'])
+  const mergeHash = g(child, ['rev-parse', 'HEAD'])
+
+  for (const order of [[parent, child], [child, parent]]) {
+    const agentHost = hostWithAgent(order)
+    const exec = { signal: new AbortController().signal, agent: { session: { header: { cwd: child } } } }
+    await assert.rejects(
+      agentHost.tools.get('git_multirepo_state').execute({ root: sibling }, exec),
+      /invalid-root/,
+      'child workspace session must not access sibling under parent regardless of registration order',
+    )
+    const detail = await agentHost.tools.get('git_multirepo_commit').execute({ repo: child, hash: mergeHash }, exec)
+    assert.ok(detail.merge, 'merge commit detail should include merge metadata')
+    assert.equal(detail.merge.introduced.length, 1)
+    assert.equal(detail.merge.introduced[0].subject, 'feat commit')
+  }
+})
