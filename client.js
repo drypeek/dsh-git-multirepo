@@ -210,7 +210,7 @@ window.__ModuleLoader__.load({
       'changes.binary': '二进制文件，无法预览差异。',
       'changes.tooLarge': '差异过大，无法预览。',
       'changes.symbolicLink': '符号链接，无法预览差异。',
-      'changes.directory': '目录：v0.2 暂不展开逐个文件',
+      'changes.directory': '目录：暂不展开逐个文件',
       'changes.conflictUnsupported': '冲突文件的差异暂不支持预览',
       'changes.loading': '正在读取工作区改动…',
       'changes.error': '工作区改动读取失败：{message}',
@@ -2552,7 +2552,9 @@ window.__ModuleLoader__.load({
                     ? h('div', { className: 'gm-wt-error-msg' }, `${t('repo.error')}: ${repo.error}`)
                     : null,
                   group.commits.length === 0
-                    ? h('div', { className: 'gm-tree-empty' }, t('state.noMatch'))
+                    ? repoError
+                      ? null
+                      : h('div', { className: 'gm-tree-empty' }, t('state.noMatch'))
                     : group.commits.map((commit) => buildRow(commit, group.graph)),
                 ),
           ),
@@ -2578,6 +2580,7 @@ window.__ModuleLoader__.load({
       allBranches,
       changesBadge,
       loading,
+      changesLoading,
       fetching,
       hasCommits,
       fetchButtonElRef,
@@ -2728,7 +2731,7 @@ window.__ModuleLoader__.load({
           className: 'gm-tool',
           key: 'refresh',
           title: mode === 'changes' ? t('changes.refreshHint') : t('action.refresh'),
-          disabled: mode === 'history' && loading,
+          disabled: (mode === 'history' && loading) || (mode === 'changes' && changesLoading),
           onClick: onRefresh,
         },
         h(RefreshGlyph),
@@ -3068,7 +3071,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             {
-              className: group.repoError ? 'gm-wt-repo gm-wt-repo-error' : 'gm-wt-repo',
+              className: group.repoError ? 'gm-wt-repo gm-wt-error' : 'gm-wt-repo',
               key: repoKey,
               'data-gm-wt-repo': repo.name,
             },
@@ -3091,7 +3094,6 @@ window.__ModuleLoader__.load({
               headChildren,
             ),
             group.repoError ? h('div', { className: 'gm-wt-error-msg' }, `${t('repo.error')}: ${repo.error}`) : null,
-            !collapsed && group.repoError ? h('div', { className: 'gm-wt-empty' }, t('changes.empty')) : null,
             collapsed
               ? null
               : ['conflicted', 'staged', 'unstaged', 'untracked'].map((scope) => {
@@ -3501,6 +3503,7 @@ window.__ModuleLoader__.load({
         }, [chatMenu, closeChatMenu])
 
         useEffect(() => {
+          if (mode !== 'history') return undefined
           if (typeof cwd !== 'string' || cwd === '') {
             setState({ status: 'no-workspace', data: null, failure: null, key: viewKey })
             return undefined
@@ -3545,7 +3548,7 @@ window.__ModuleLoader__.load({
               })
             })
           return () => controller.abort()
-        }, [cwd, allBranches, reloadToken, limit])
+        }, [cwd, allBranches, mode, reloadToken, limit])
 
         // 工作区改动只在「改动」模式下请求：切模式或切 cwd 时 abort，并先用缓存渲染。
         useEffect(() => {
@@ -3714,7 +3717,7 @@ window.__ModuleLoader__.load({
           if (timeRange === '3d') start.setDate(start.getDate() - 2)
           if (timeRange === '7d') start.setDate(start.getDate() - 6)
           return start.getTime()
-        }, [timeRange])
+        }, [timeRange, reloadToken, data?.scannedAt])
 
         /** 判断一条提交是否满足时间范围与关键字筛选。 */
         const matchesCommitFilter = (commit, cutoffTime, needle) => {
@@ -3728,6 +3731,7 @@ window.__ModuleLoader__.load({
             commit.subject.toLowerCase().includes(needle) ||
             commit.author.toLowerCase().includes(needle) ||
             commit.repo.toLowerCase().includes(needle) ||
+            (commit.hash ?? '').toLowerCase().includes(needle) ||
             commit.short.toLowerCase().includes(needle) ||
             commit.refs.toLowerCase().includes(needle) ||
             files.some((file) => String(file).toLowerCase().includes(needle))
@@ -3822,7 +3826,11 @@ window.__ModuleLoader__.load({
 
         const dirtyCount = repos.filter((repo) => repo.dirty).length
         const loading = state.status === 'loading'
-        const refresh = useCallback(() => setReloadToken((value) => value + 1), [])
+        const refresh = useCallback(() => {
+          pendingLoadMoreRef.current = false
+          setNoMoreCommits(false)
+          setReloadToken((value) => value + 1)
+        }, [])
         const toggleRepo = useCallback((name) => {
           setHiddenRepos((previous) =>
             previous.includes(name) ? previous.filter((value) => value !== name) : [...previous, name],
@@ -3990,6 +3998,8 @@ window.__ModuleLoader__.load({
               pendingExpandRef.current = null
               setPendingExpandKey(null)
               setDetails({})
+              pendingLoadMoreRef.current = false
+              setNoMoreCommits(false)
               setReloadToken((value) => value + 1)
             })
             .catch((error) => {
@@ -4076,6 +4086,7 @@ window.__ModuleLoader__.load({
           allBranches,
           changesBadge,
           loading,
+          changesLoading: changesState.status === 'loading',
           fetching,
           hasCommits,
           fetchButtonElRef,
@@ -4083,6 +4094,10 @@ window.__ModuleLoader__.load({
           onSwitchHistoryLayout: switchHistoryLayout,
           onSetAllBranches: (next) => {
             setAllBranches(next)
+            setLimit(DEFAULT_LIMIT)
+            setNoMoreCommits(false)
+            previousTotalRef.current = 0
+            pendingLoadMoreRef.current = false
             setExpandedKey(null)
           },
           onFetch: handleFetchClick,
@@ -4137,7 +4152,7 @@ window.__ModuleLoader__.load({
           },
         })
 
-        if (state.status === 'no-workspace') {
+        if ((mode === 'history' && state.status === 'no-workspace') || (mode === 'changes' && changesState.status === 'no-workspace')) {
           return h(
             'div',
             { className: 'gm-root', 'data-gm-mode': mode },

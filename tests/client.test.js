@@ -343,7 +343,7 @@ function loadClient(fetchImpl, localStorage = new Map(), options = {}) {
   if (options.clearTimeout !== undefined) sandbox.clearTimeout = options.clearTimeout
   if (options.Date !== undefined) sandbox.Date = options.Date
   vm.runInNewContext(source, sandbox, { filename: 'client.js' })
-  const translate = (key) => key
+  const translate = options.translate ?? ((key) => key)
   const ctx = {
     get(name) {
       return ctx[name]
@@ -2073,5 +2073,149 @@ test('commit history loads more on scroll and reports when everything is loaded'
   await renderer.flush()
   const done = findOne(renderer.tree, (node) => node.props?.className === 'gm-load-more')
   assert.match(textContent(done), /list\.allLoaded/, 'a page without growth marks the end')
+  renderer.unmount()
+})
+
+test('history search matches full commit hashes and counts only commits without section headers', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests), new Map([[HISTORY_LAYOUT_STORAGE_KEY, 'timeline']]), {
+    translate: (key) => (key === 'summary.filtered' ? 'filtered:{count}' : key),
+  })
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/search-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const fullHash = '0123456789abcdef0123456789abcdef01234567'
+  deferredRequest(requests, 'state', renderer.cwd).resolve(stateValue(renderer.cwd, 'SEARCHABLE', fullHash))
+  await renderer.flush()
+
+  const search = findOne(renderer.tree, (node) => node.type === 'input')
+  search.props.onChange({ currentTarget: { value: fullHash } })
+  await renderer.flush()
+
+  assert.match(textContent(renderer.tree), /SEARCHABLE/, 'full commit hash should match')
+  assert.match(textContent(renderer.tree), /filtered:1/, 'filtered count must exclude section headers')
+
+  const localSection = findOne(renderer.tree, (node) => node.props?.className === 'gm-section gm-section-local')
+  localSection.props.onClick()
+  await renderer.flush()
+  assert.match(textContent(renderer.tree), /filtered:1/, 'filtered count must stay stable when collapsed')
+  renderer.unmount()
+})
+
+test('changes mode skips history fetch, disables refresh while loading and renders repo errors without empty state', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests), new Map([[VIEW_MODE_STORAGE_KEY, 'changes']]))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/changes-only-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  await renderer.flush()
+
+  assert.equal(
+    requests.filter((entry) => entry.kind === 'state').length,
+    0,
+    'mounting in changes mode must not trigger a history state request',
+  )
+  const refreshLoading = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'changes.refreshHint')
+  assert.equal(refreshLoading.props.disabled, true, 'refresh button should be disabled while changes are loading')
+
+  deferredRequest(requests, 'worktree', renderer.cwd).resolve(worktreeValue(renderer.cwd, [worktreeRepo(renderer.cwd, {
+    error: 'unsafe-config',
+  })]))
+  await renderer.flush()
+
+  const refreshReady = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'changes.refreshHint')
+  assert.equal(refreshReady.props.disabled, false, 'refresh button should re-enable after changes load')
+
+  const errorCard = findOne(renderer.tree, (node) => node.props?.['data-gm-wt-repo'] === 'repo')
+  assert.equal(errorCard.props.className, 'gm-wt-repo gm-wt-error')
+  assert.match(textContent(errorCard), /unsafe-config/)
+  assert.doesNotMatch(textContent(errorCard), /changes\.empty/)
+  renderer.unmount()
+})
+
+test('time range cutoff recomputes across midnight after refresh', async () => {
+  const dayOne = new Date(2026, 5, 10, 14, 0, 0)
+  const clock = fakeClock(dayOne.getTime())
+  const requests = []
+  const client = loadClient(requestFetch(requests), new Map(), { Date: clock.Date })
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/midnight-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+
+  const makePayload = () => {
+    const payload = stateValue(renderer.cwd, 'DAY ONE COMMIT', 'a'.repeat(40))
+    payload.scannedAt = new clock.Date().toISOString()
+    payload.commits[0].date = dayOne.toISOString()
+    payload.commits[0].committerDate = dayOne.toISOString()
+    return payload
+  }
+
+  deferredRequest(requests, 'state', renderer.cwd).resolve(makePayload())
+  await renderer.flush()
+
+  const select = findOne(renderer.tree, (node) => node.type === 'select')
+  select.props.onChange({ currentTarget: { value: 'today' } })
+  await renderer.flush()
+  assert.match(textContent(renderer.tree), /DAY ONE COMMIT/)
+
+  clock.advance(24 * 60 * 60 * 1000)
+  const refreshButton = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'action.refresh')
+  refreshButton.props.onClick()
+  await renderer.flush()
+  requests.filter((entry) => entry.kind === 'state').at(-1).resolve(makePayload())
+  await renderer.flush()
+
+  assert.doesNotMatch(textContent(renderer.tree), /DAY ONE COMMIT/, 'yesterday commit should be filtered out after midnight refresh')
+  renderer.unmount()
+})
+
+test('switching branch scope resets pagination exhaustion and commit tree omits no-match under repo error', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/pagination-reset-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+  const repos = [
+    { name: 'ok', path: `${root}/ok`, branch: 'main', dirty: false, upstream: null, error: null },
+    { name: 'broken', path: `${root}/broken`, branch: '', dirty: null, upstream: null, error: 'unsafe-config' },
+  ]
+  const hash = 'a'.repeat(40)
+  const first = stateFor(root, repos, [commitValue('ok', hash, 'HEAD COMMIT', [])])
+  first.total = 40
+  deferredRequest(requests, 'state', root).resolve(first)
+  await renderer.flush()
+
+  const brokenCard = findOne(renderer.tree, (node) => node.props?.['data-gm-tree-repo'] === 'broken')
+  assert.ok(brokenCard)
+  assert.match(textContent(brokenCard), /unsafe-config/)
+  assert.doesNotMatch(textContent(brokenCard), /state\.noMatch/)
+
+  // Load more until exhausted on current branch.
+  findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true').props.onClick()
+  await renderer.flush()
+  const moreReq = requests.find((entry) => entry.kind === 'state' && !entry.settled)
+  const same = stateFor(root, repos, [commitValue('ok', hash, 'HEAD COMMIT', [])])
+  same.total = 40
+  moreReq.resolve(same)
+  await renderer.flush()
+  assert.match(textContent(findOne(renderer.tree, (node) => node.props?.className === 'gm-load-more')), /list\.allLoaded/)
+
+  // Switching to All branches should reset limit & exhaustion.
+  const allBranchesBtn = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'branch.allHint')
+  allBranchesBtn.props.onClick()
+  await renderer.flush()
+  const allReq = requests.find((entry) => entry.kind === 'state' && !entry.settled)
+  assert.equal(allReq.url.searchParams.get('all'), '1')
+  assert.equal(allReq.url.searchParams.get('limit'), '40')
+  const allPage = stateFor(root, repos, [commitValue('ok', hash, 'ALL COMMIT', [])])
+  allPage.total = 40
+  allReq.resolve(allPage)
+  await renderer.flush()
+  assert.ok(findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true'), 'load more should be available again on all branches')
   renderer.unmount()
 })
