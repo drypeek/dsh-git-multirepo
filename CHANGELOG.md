@@ -16,6 +16,15 @@ All notable changes to this project are documented here. Versions follow [Semant
 - The search box is pinned to the right edge of the history and working-tree bars, and the “shown” count sits just to its left. Typing a query no longer inserts text into the left summary, so the left side of the bar stays still.
 - Add to chat no longer renders a status line in the Git view after inserting a commit reference. Insertion succeeds or fails silently, so the commit list layout stays stable.
 
+### Fixed
+
+- Untracked diff previews now refuse `.git` metadata paths, tracked files and `.gitignore`d files by verifying untracked status before reading.
+- Commit and patch routes now enforce commit object resolution (`^{commit}`), rejecting non-commit hashes such as blobs or trees.
+- Branch names starting with `HEAD` (for example `HEAD-feature`) are no longer truncated to detached `HEAD`; `Initial commit on` headers are parsed consistently.
+- HTTP routes and AI agent tools now share a single concurrency budget and Git version check; nested registered workspaces resolve deterministically to the most specific root, `git_multirepo_state` accurately reports truncation past 200 commits, and `git_multirepo_commit` preserves `merge` metadata.
+- Fetch now honors the `depth` parameter, uses POSIX workspace-relative display names, clears the worktree cache, and disables hooks and automatic maintenance (`gc.auto=0`, `maintenance.auto=false`).
+- Fixed working-tree and commit-tree error repository cards (applying `.gm-wt-error` and removing misleading empty/no-match copy), skipped redundant `/state` fetches while in working-tree changes mode, disabled Refresh while changes are loading, enabled full commit-hash search, refreshed date cutoffs across midnight, and reset pagination exhaustion when switching branch scopes or refreshing.
+
 ## 0.2.2 — 2026-11-17
 
 ### Added

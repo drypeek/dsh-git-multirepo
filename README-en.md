@@ -36,7 +36,7 @@ Install from npm ([dsh-git-multirepo](https://www.npmjs.com/package/dsh-git-mult
 dsh plugin --profile <profile> add dsh-git-multirepo
 ```
 
-The plugin is enabled by default. If you previously turned it off, enable it again on the Plugins page. Restart the desktop app after installing or updating; for the Web GUI, refresh the page. A **Git log** tab then appears next to **Chat** and **Trajectory** in a session.
+The plugin is enabled by default. If you previously turned it off, enable it again on the Plugins page. Restart the desktop app after installing or updating; for the Web GUI, refresh the page. A **Git repos** tab then appears next to **Chat** and **Trajectory** in a session.
 
 Other ways to install:
 
@@ -52,7 +52,7 @@ Other ways to install:
 
 ## Usage
 
-Open **Git log** to scan the current session's working directory. When you switch sessions, the tab switches to that session's directory too.
+Open **Git repos** to scan the current session's working directory. When you switch sessions, the tab switches to that session's directory too.
 
 The tab has two views: **Commit history** and **Working tree changes**. The changes view groups files by repository as conflicted, staged, unstaged and untracked. Click a file to open its diff in the right sidebar; search matches file paths and repository names. This view is read-only—there is no staging, committing, or reverting.
 
