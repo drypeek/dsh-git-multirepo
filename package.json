@@ -1,6 +1,6 @@
 {
   "name": "dsh-git-multirepo",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "type": "module",
   "license": "MIT",
   "description": "See commits and uncommitted changes from every Git repository in a DSH workspace, together in one timeline.",
@@ -47,6 +47,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
+    "README-en.md",
     "SECURITY.md",
     "CHANGELOG.md"
   ],

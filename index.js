@@ -62,6 +62,8 @@ const SKIP_DIRS = new Set([
  */
 const READ_CONFIG_OVERRIDES = [
   '-c',
+  'color.ui=false',
+  '-c',
   'core.fsmonitor=false',
   '-c',
   'core.quotepath=false',
@@ -84,8 +86,19 @@ const READ_CONFIG_OVERRIDES = [
   '-c',
   `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
 ]
-/** fetch 的安全覆盖项：保留凭据助手与 SSH 配置（拉取需要），只禁用 ext:: 传输。 */
-const FETCH_CONFIG_OVERRIDES = ['-c', 'core.fsmonitor=false', '-c', 'protocol.ext.allow=never']
+/** fetch 的安全覆盖项：保留凭据助手与 SSH 配置（拉取需要），禁用 ext:: 传输、钩子与自动维护。 */
+const FETCH_CONFIG_OVERRIDES = [
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'protocol.ext.allow=never',
+  '-c',
+  'gc.auto=0',
+  '-c',
+  'maintenance.auto=false',
+  '-c',
+  `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
+]
 /** 单仓库 fetch 超时。 */
 const FETCH_TIMEOUT_MS = 60000
 /** 一次 fetch 请求的总时限：到点后中止剩余仓库。 */
@@ -110,8 +123,14 @@ const MERGE_COMMIT_LIMIT = 200
 const MAX_TOTAL_COMMITS = 5000
 /** 远程独有提交的额外取数预算，保证本地 HEAD 不被挤出结果。 */
 const REMOTE_EXTRA_LIMIT = 120
-/** git log 的输出格式：字段以 NUL（%x00）分隔，每条记录以 %x00 收尾，按每 9 个字段一条记录解析。 */
-const LOG_FORMAT = '--pretty=format:%H%x00%h%x00%an%x00%aI%x00%s%x00%D%x00%S%x00%cI%x00%P%x00'
+/** 状态数据里每个提交最多保留的修改文件数，供客户端按文件名搜索。 */
+const COMMIT_FILES_LIMIT = 24
+/** 状态数据里单个文件路径的最大长度。 */
+const COMMIT_FILE_PATH_LIMIT = 260
+/** git log 记录前缀：每条记录以 %x01 开头，避免与文件名、换行混在一起。 */
+const LOG_RECORD_SEP = '\u0001'
+/** git log 的输出格式：字段以 NUL（%x00）分隔，每条记录以 %x00 收尾；配合 --name-only 时记录末尾附带文件列表。 */
+const LOG_FORMAT = `--pretty=format:%x01%H%x00%h%x00%an%x00%aI%x00%s%x00%D%x00%S%x00%cI%x00%P%x00`
 /** 单个文件差异的最大行数。 */
 const PATCH_LINE_LIMIT = 5000
 /** 差异中单行的最大字符数。 */
@@ -212,6 +231,40 @@ function splitRecords(stdout, size) {
 }
 
 /**
+ * 解析状态列表的 git log 输出：每条记录以 \x01 开头、9 个 NUL 字段，
+ * 记录末尾是 --name-only 输出的修改文件列表（提交本身没有文件时为空白）。
+ * @param {string} stdout git 输出。
+ * @returns {Array<{ fields: string[], parents: string[], files: string[], filesTruncated: boolean }>} 解析结果。
+ */
+function parseCommitRecords(stdout) {
+  const records = []
+  for (const block of String(stdout).split(LOG_RECORD_SEP)) {
+    if (block === '') continue
+    const tokens = block.split(FIELD_SEP)
+    if (tokens.length < 9) continue
+    const fields = tokens.slice(0, 9)
+    if (!HASH.test(fields[0])) continue
+    const parents = []
+    for (const parent of fields[8].trim().split(' ')) {
+      if (HASH.test(parent)) parents.push(parent.toLowerCase())
+    }
+    const files = []
+    let filesTruncated = false
+    for (const line of (tokens[9] ?? '').split('\n')) {
+      const file = line.trim()
+      if (file === '') continue
+      if (files.length >= COMMIT_FILES_LIMIT) {
+        filesTruncated = true
+        break
+      }
+      files.push(file.length > COMMIT_FILE_PATH_LIMIT ? `${file.slice(0, COMMIT_FILE_PATH_LIMIT)}…` : file)
+    }
+    records.push({ fields, parents, files, filesTruncated })
+  }
+  return records
+}
+
+/**
  * 校验请求里的单文件相对路径。
  * 拒绝空值、NUL、绝对路径、`..` 段与目录尾斜杠；GIT_LITERAL_PATHSPECS
  * 已关闭 pathspec magic，因此冒号、星号等字符只按字面匹配。
@@ -227,13 +280,21 @@ function safeRelativePath(file) {
 }
 
 /**
+ * 判断相对路径是否包含 `.git` 目录段（不区分大小写，兼顾 Windows/macOS）。
+ * @param {string} file 仓库内相对路径。
+ */
+function hasGitDirSegment(file) {
+  return file.split(/[\\/]/).some((segment) => segment.toLowerCase() === '.git')
+}
+
+/**
  * 解析 `git status --porcelain=v1 --branch` 的分支头行。
  * 支持普通分支、带 ahead/behind 的 upstream、unborn HEAD 与 detached HEAD。
  * @param {string} header `## ` 开头的头行。
- * @returns {{ branch: string, upstream: { ahead: number, behind: number } | null, unborn: boolean }} 分支信息。
+ * @returns {{ branch: string, upstream: { ahead: number, behind: number } | null, upstreamRef: string, unborn: boolean }} 分支信息。
  */
 function parseBranchHeader(header) {
-  const result = { branch: '', upstream: null, unborn: false }
+  const result = { branch: '', upstream: null, upstreamRef: '', unborn: false }
   if (typeof header !== 'string' || !header.startsWith('## ')) return result
   const rest = header.slice(3).replace(/\r$/, '').trim()
   const unbornMatch = /^(?:No commits yet|Initial commit) on (.+)$/.exec(rest)
@@ -245,6 +306,7 @@ function parseBranchHeader(header) {
   const tracked = /^(.*?)\.\.\.(.*?)(?:\s\[(.*)\])?$/.exec(rest)
   if (tracked !== null) {
     result.branch = tracked[1]
+    result.upstreamRef = tracked[2]
     const track = tracked[3] ?? ''
     const ahead = /ahead (\d+)/.exec(track)
     const behind = /behind (\d+)/.exec(track)
@@ -256,8 +318,8 @@ function parseBranchHeader(header) {
     }
     return result
   }
-  // `## HEAD (no branch)`：detached HEAD。
-  if (rest !== '') result.branch = rest.startsWith('HEAD') ? 'HEAD' : rest
+  // `## HEAD (no branch)`：detached HEAD；保留以 `HEAD` 开头的合法分支名（如 `HEAD-feature`）。
+  if (rest !== '') result.branch = rest === 'HEAD' || rest.startsWith('HEAD (') ? 'HEAD' : rest
   return result
 }
 
@@ -473,6 +535,7 @@ function resolveGitExecutable() {
       const candidate = path.join(directory, name)
       try {
         accessSync(candidate, fsConstants.X_OK)
+        if (typeof statSync === 'function' && !statSync(candidate).isFile()) continue
         gitExecutable = candidate
         return gitExecutable
       } catch {
@@ -531,11 +594,16 @@ function supportsGit() {
   // Git <=2.35.1 treats fsmonitor=false as a hook named "false". Older Git
   // also lacks GIT_CONFIG_COUNT. Refuse versions without both safety controls.
   // The probe runs from the temp directory: no repository controls its cwd.
-  gitSupport ??= runGit(['--version'], tmpdir()).then((result) => {
+  if (gitSupport !== undefined) return gitSupport
+  const probe = runGit(['--version'], tmpdir()).then((result) => {
     const version = result.ok && /git version (\d+)\.(\d+)/.exec(result.stdout)
-    return version && (Number(version[1]) > 2 || Number(version[1]) === 2 && Number(version[2]) >= 36)
+    const supported = Boolean(version && (Number(version[1]) > 2 || (Number(version[1]) === 2 && Number(version[2]) >= 36)))
+    // 瞬时探测失败不永久锁死，允许后续请求重试。
+    if (!result.ok && gitSupport === probe) gitSupport = undefined
+    return supported
   })
-  return gitSupport
+  gitSupport = probe
+  return probe
 }
 async function git(args, cwd, options = {}) {
   if (!(await supportsGit())) return { ok: false, code: 'unsupported-git-version', message: 'Git 2.36 or newer is required' }
@@ -799,11 +867,12 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
     'log',
     LOG_FORMAT,
     '--source',
+    '--name-only',
     '--date-order',
     '-n',
     String(limit),
   ]
-  if (allBranches) logArgs.push('--all')
+  if (allBranches) logArgs.push('--branches', '--remotes')
   else logArgs.push('HEAD')
 
   // git status 的工作区内容转换可能执行仓库配置里的 filter driver，
@@ -818,39 +887,24 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
 
   let branch = ''
   let dirty = null
-  const unborn = statusResult.ok && /^## (?:No commits yet on |Initial commit on )/.test(statusResult.stdout)
+  let unborn = false
   let upstream = null
   let upstreamRef = ''
   if (statusResult.ok) {
     const lines = statusResult.stdout.split('\n')
-    const header = lines[0] ?? ''
-    if (header.startsWith('## ')) {
-      const rest = header.slice(3).trim()
-      const tracked = /^(.*?)\.\.\.(.*?)(?:\s\[(.*)\])?$/.exec(rest)
-      if (tracked !== null) {
-        branch = tracked[1]
-        upstreamRef = tracked[2]
-        const track = tracked[3] ?? ''
-        const ahead = /ahead (\d+)/.exec(track)
-        const behind = /behind (\d+)/.exec(track)
-        if (ahead !== null || behind !== null) {
-          upstream = {
-            ahead: ahead === null ? 0 : Number(ahead[1]),
-            behind: behind === null ? 0 : Number(behind[1]),
-          }
-        }
-      } else if (rest !== '') {
-        if (rest.startsWith('No commits yet on ')) {
-          branch = rest.slice('No commits yet on '.length)
-        } else {
-          branch = rest.startsWith('HEAD') ? 'HEAD' : rest
-        }
-      }
-    }
+    const parsedHeader = parseBranchHeader(lines[0] ?? '')
+    branch = parsedHeader.branch
+    upstream = parsedHeader.upstream
+    upstreamRef = parsedHeader.upstreamRef
+    unborn = parsedHeader.unborn
     dirty = lines.slice(1).some((line) => line.trim() !== '')
   }
 
   let effectiveLog = logResult
+  if (allBranches && !unborn && branch === 'HEAD') {
+    const detachedLog = await git([...logArgs, '--end-of-options', 'HEAD'], repo, { signal, ctx })
+    if (detachedLog.ok) effectiveLog = detachedLog
+  }
   const remoteOnly = new Set()
   if (!allBranches && upstreamRef !== '' && upstream !== null && upstream.behind > 0) {
     const extra = Math.min(upstream.behind, REMOTE_EXTRA_LIMIT)
@@ -858,6 +912,7 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
       'log',
       LOG_FORMAT,
       '--source',
+      '--name-only',
       '--date-order',
       '-n',
       String(limit + extra),
@@ -882,8 +937,8 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
 
   const commits = []
   if (effectiveLog.ok) {
-    for (const fields of splitRecords(effectiveLog.stdout, 9)) {
-      if (!HASH.test(fields[0])) continue
+    for (const record of parseCommitRecords(effectiveLog.stdout)) {
+      const { fields, parents, files } = record
       const hash = fields[0].toLowerCase()
       commits.push({
         repo: name,
@@ -895,7 +950,9 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
         refs: truncate(fields[5].trim(), FIELD_LIMIT),
         source: truncate(fields[6].trim(), FIELD_LIMIT),
         committerDate: fields[7].trim(),
-        parentCount: fields[8].trim() === '' ? 0 : fields[8].trim().split(' ').length,
+        parentCount: parents.length,
+        parents,
+        ...(files.length === 0 ? {} : { files }),
         remoteOnly: remoteOnly.has(hash),
       })
     }
@@ -960,7 +1017,10 @@ async function collect(request) {
     for (const commit of detail.commits) commits.push(commit)
     delete detail.commits
   }
-  commits.sort((left, right) => commitTime(right) - commitTime(left))
+  // 单仓库直接保留 git log --date-order 的拓扑顺序；多仓库混排时按时间归并供时间线使用。
+  if (details.length > 1) {
+    commits.sort((left, right) => commitTime(right) - commitTime(left))
+  }
 
   const truncated = byteTruncated || commits.length > MAX_TOTAL_COMMITS
   if (commits.length > MAX_TOTAL_COMMITS) commits.length = MAX_TOTAL_COMMITS
@@ -1210,11 +1270,12 @@ function readFailure(result, fallback) {
   return jsonResponse(error === 'resource-limit' ? 413 : 404, { error, message: result.message.slice(0, 300) })
 }
 
-let activeRequests = 0
+/** HTTP 路由与工具调用共享的并发计数器。 */
+const sharedBudgetCounter = { count: 0 }
 /** Shared work budget, including traversal, metadata validation and subprocesses. */
 async function runRequest(request, ctx, handler) {
-  if (activeRequests >= 4) return jsonResponse(429, { error: 'busy' })
-  activeRequests += 1
+  if (sharedBudgetCounter.count >= TOOL_CONCURRENCY) return jsonResponse(429, { error: 'busy' })
+  sharedBudgetCounter.count += 1
   const control = new AbortController()
   const abort = () => control.abort()
   request.signal.addEventListener('abort', abort, { once: true })
@@ -1232,7 +1293,7 @@ async function runRequest(request, ctx, handler) {
   } finally {
     clearTimeout(deadline)
     request.signal.removeEventListener('abort', abort)
-    activeRequests -= 1
+    sharedBudgetCounter.count -= 1
   }
 }
 
@@ -1284,22 +1345,23 @@ async function handleCommit(request, ctx) {
   const cached = commitCache.get(cacheKey)
   if (cached !== undefined) return jsonResponse(200, cached.value)
 
+  const commitRef = `${hash}^{commit}`
   const metaArgs = [
     'show',
     '-s',
     `--pretty=format:%H%x00%h%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%P%x00%D%x00%B%x00`,
     '--end-of-options',
-    hash,
+    commitRef,
   ]
   const [metaResult, nameStatusResult, numstatResult] = await Promise.all([
     git(metaArgs, repo, { signal: request.signal, ctx }),
     git(
-      ['show', '--name-status', '-z', '--pretty=format:', '--no-renames', '-m', '--first-parent', '--end-of-options', hash],
+      ['show', '--name-status', '-z', '--pretty=format:', '--no-renames', '-m', '--first-parent', '--end-of-options', commitRef],
       repo,
       { signal: request.signal, ctx },
     ),
     git(
-      ['show', '--numstat', '-z', '--pretty=format:', '--no-renames', '-m', '--first-parent', '--end-of-options', hash],
+      ['show', '--numstat', '-z', '--pretty=format:', '--no-renames', '-m', '--first-parent', '--end-of-options', commitRef],
       repo,
       { signal: request.signal, ctx },
     ),
@@ -1313,6 +1375,7 @@ async function handleCommit(request, ctx) {
   }
 
   const fields = metaResult.stdout.replace(/^[\r\n]+/, '').split(FIELD_SEP)
+  if (!HASH.test(fields[0] ?? '')) return jsonResponse(404, { error: 'commit-not-found' })
   const rawMessage = truncate((fields[10] ?? '').replace(/\r\n/g, '\n'), MESSAGE_LIMIT)
   const messageLines = rawMessage.split('\n')
   const subject = (messageLines[0] ?? '').trim()
@@ -1368,7 +1431,7 @@ async function handleCommit(request, ctx) {
   const parents = (fields[8] ?? '').split(' ').filter((item) => item !== '')
   let merge = null
   if (parents.length > 1) {
-    const introduced = await readIntroducedCommits(repo, hash, request.signal, ctx)
+    const introduced = await readIntroducedCommits(repo, fields[0], request.signal, ctx)
     merge = { base: parents[0], introduced: introduced.commits, truncated: introduced.truncated }
   }
 
@@ -1414,13 +1477,17 @@ async function handleFetch(request, ctx) {
   const started = Date.now()
   const results = []
 
+  const maxDepth = Math.floor(
+    Math.min(Math.max(Number(url.searchParams.get('depth') ?? 4) || 4, 1), 10),
+  )
+
   try {
     const signal = control.signal
-    const discovered = await discoverRepos(root, 4, signal)
+    const discovered = await discoverRepos(root, maxDepth, signal)
     const verified = await filterRepoRoots(discovered.repos, ctx, signal)
     for (const repo of verified.skipped) {
       results.push({
-        name: path.relative(root, repo) || '.',
+        name: repoDisplayName(root, repo),
         path: repo,
         ok: false,
         message: 'not-a-repository-root',
@@ -1434,7 +1501,7 @@ async function handleFetch(request, ctx) {
         for (;;) {
           const repo = queue.shift()
           if (repo === undefined || signal.aborted) return
-          const name = path.relative(root, repo) || '.'
+          const name = repoDisplayName(root, repo)
           const begin = Date.now()
           const outcome = await git(['fetch', '--all', '--prune', '--quiet', '--no-recurse-submodules'], repo, {
             timeout: FETCH_TIMEOUT_MS,
@@ -1455,6 +1522,7 @@ async function handleFetch(request, ctx) {
 
     results.sort((left, right) => left.name.localeCompare(right.name))
     stateCache.clear()
+    worktreeCache.clear()
     return jsonResponse(200, {
       root,
       fetchedAt: new Date().toISOString(),
@@ -1500,7 +1568,7 @@ async function handlePatch(request, ctx) {
       '-m',
       '--first-parent',
       '--end-of-options',
-      hash,
+      `${hash}^{commit}`,
       '--',
       file,
     ],
@@ -1533,12 +1601,15 @@ function isInsideDirectory(base, target) {
 /**
  * 为未跟踪文件本地合成 diff。
  * 不走 `git diff --no-index`：退出码 1 会被误判为失败，且符号链接/编码
- * 处理不可控。这里只读取文件内容并渲染成单 hunk。
+ * 处理不可控。读取前先确认目标不属于 `.git` 目录且确为 Git 报告的未跟踪文件，
+ * 避免通过该接口读取 `.git/config` 或被 `.gitignore` 忽略的敏感文件。
  * @param {string} repo 仓库绝对路径。
  * @param {string} file 仓库内相对路径。
- * @returns {Response} 查询响应。
+ * @param {{ signal?: AbortSignal, ctx: any, config?: string[][] }} options 只读 git 选项。
+ * @returns {Promise<Response>} 查询响应。
  */
-function readUntrackedPreview(repo, file) {
+async function readUntrackedPreview(repo, file, options) {
+  if (hasGitDirSegment(file)) return jsonResponse(404, { error: 'patch-not-found', file })
   const target = path.join(repo, file)
   let stats
   try {
@@ -1546,6 +1617,20 @@ function readUntrackedPreview(repo, file) {
   } catch {
     return jsonResponse(404, { error: 'patch-not-found', file })
   }
+  if (!stats.isSymbolicLink() && !stats.isFile()) return jsonResponse(400, { error: 'invalid-file', file })
+  // 只允许预览 Git 确认为未跟踪（??）的文件，拒绝已跟踪文件与 .gitignore 忽略文件。
+  const normalizedFile = file.split('\\').join('/')
+  const statusResult = await git(
+    ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignore-submodules=all', '--', normalizedFile],
+    repo,
+    options,
+  )
+  if (!statusResult.ok) return readFailure(statusResult, 'patch-not-found')
+  const parsed = parseStatusV1Z(statusResult.stdout)
+  const isUntracked = parsed.entries.some(
+    (entry) => entry.x === '?' && entry.y === '?' && entry.path === normalizedFile,
+  )
+  if (!isUntracked) return jsonResponse(404, { error: 'patch-not-found', file })
   if (stats.isSymbolicLink()) {
     return jsonResponse(200, {
       file,
@@ -1557,7 +1642,6 @@ function readUntrackedPreview(repo, file) {
       symbolicLink: true,
     })
   }
-  if (!stats.isFile()) return jsonResponse(400, { error: 'invalid-file', file })
   // 拒绝通过符号链接目录逃逸到仓库之外。
   const real = canonicalPath(target)
   if (real === null || !isInsideDirectory(repo, real)) {
@@ -1685,7 +1769,8 @@ async function handleWorktreeDiff(request, ctx) {
   // 差异输出同样可能触发仓库本地的 filter/textconv；先中和再执行。
   const neutralisers = await readOnlyConfigNeutralisers(repo, request.signal, ctx)
   if (!neutralisers.ok) return readFailure(neutralisers, 'unsafe-config')
-  if (scope === 'untracked') return readUntrackedPreview(repo, file)
+  const gitOptions = { signal: request.signal, ctx, config: neutralisers.config }
+  if (scope === 'untracked') return readUntrackedPreview(repo, file, gitOptions)
 
   const result = await git(
     [
@@ -1699,7 +1784,7 @@ async function handleWorktreeDiff(request, ctx) {
       file,
     ],
     repo,
-    { signal: request.signal, ctx, config: neutralisers.config },
+    gitOptions,
   )
   if (!result.ok) return readFailure(result, 'patch-not-found')
   return jsonResponse(200, { scope, file, ...parseUnifiedDiff(result.stdout) })
@@ -1732,6 +1817,7 @@ function internalRequest(route, params, signal) {
  * @param {AbortSignal} [signal] 取消信号。
  */
 async function internalJson(route, params, ctx, signal) {
+  if (!(await supportsGit())) throw new Error('unsupported-git-version: Git 2.36 or newer is required')
   const handler = INTERNAL_READ_ROUTES[route]
   const response = await handler(internalRequest(route, params, signal), ctx)
   const value = await response.json()
@@ -1746,18 +1832,17 @@ async function internalJson(route, params, ctx, signal) {
  * 为工具调用创建并发 + 超时预算，语义与 runRequest 的 HTTP 预算一致：
  * 超过并发上限立即失败（busy），超过时限中止并报 request-timeout。
  * 独立成工厂以便测试用更小的预算验证边界。
- * @param {{ limit?: number, timeoutMs?: number }} [options] 预算参数。
+ * @param {{ limit?: number, timeoutMs?: number, counter?: { count: number } }} [options] 预算参数。
  * @returns {(signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<any>) => Promise<any>} 预算包装器。
  */
-function createToolBudget({ limit = TOOL_CONCURRENCY, timeoutMs = TOOL_REQUEST_TIMEOUT_MS } = {}) {
-  let active = 0
+function createToolBudget({ limit = TOOL_CONCURRENCY, timeoutMs = TOOL_REQUEST_TIMEOUT_MS, counter = { count: 0 } } = {}) {
   return async function withToolBudget(signal, work) {
-    if (active >= limit) {
+    if (counter.count >= limit) {
       const error = new Error('busy: too many concurrent tool calls, retry in a moment')
       error.code = 'busy'
       throw error
     }
-    active += 1
+    counter.count += 1
     const control = new AbortController()
     let timedOut = false
     const abort = () => control.abort()
@@ -1785,13 +1870,13 @@ function createToolBudget({ limit = TOOL_CONCURRENCY, timeoutMs = TOOL_REQUEST_T
     } finally {
       clearTimeout(deadline)
       signal?.removeEventListener('abort', abort)
-      active -= 1
+      counter.count -= 1
     }
   }
 }
 
-/** 工具查询共享的全局预算。 */
-const toolBudget = createToolBudget()
+/** 工具查询与 HTTP 路由共享的全局预算。 */
+const toolBudget = createToolBudget({ counter: sharedBudgetCounter })
 
 /**
  * 在共享预算内执行一次内部只读查询。
@@ -1853,17 +1938,17 @@ function workspaceContaining(ctx, target) {
   if (!Array.isArray(workspaces)) return null
   const resolved = canonicalPath(target)
   if (resolved === null) return null
+  let best = null
   for (const workspace of workspaces) {
     if (typeof workspace?.path !== 'string' || workspace.path === '') continue
     const base = canonicalPath(workspace.path)
     if (base === null) continue
     const relative = path.relative(base, resolved)
-    if (relative === '') return base
-    if (relative === '..' || relative.startsWith(`..${path.sep}`)) continue
-    if (path.isAbsolute(relative)) continue
-    return base
+    if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
+      if (best === null || base.length > best.length) best = base
+    }
   }
-  return null
+  return best
 }
 
 /**
@@ -2046,13 +2131,13 @@ function agentToolDefinitions(ctx) {
           root,
           limit: String(toolNumber(args, 'limit', 20, 1, 100)),
           all: '0',
-        }, ctx, exec.signal)
+        }, ctx, exec?.signal)
         return {
           root: value.root,
           repos: value.repos.map(compactRepo),
           commits: value.commits.slice(0, 200).map(compactCommit),
           total: value.total,
-          truncated: value.truncated === true,
+          truncated: value.truncated === true || value.commits.length > 200,
           reposTruncated: value.reposTruncated === true,
           reposSkipped: value.reposSkipped ?? 0,
         }
@@ -2076,7 +2161,7 @@ function agentToolDefinitions(ctx) {
         const value = await toolJson(ROUTE_WORKTREE, {
           root,
           depth: String(toolNumber(args, 'depth', 4, 1, 10)),
-        }, ctx, exec.signal)
+        }, ctx, exec?.signal)
         return {
           root: value.root,
           totalRepos: value.totalRepos,
@@ -2108,7 +2193,7 @@ function agentToolDefinitions(ctx) {
         if (repo === null) throw new Error('invalid-repo')
         const hash = toolString(args, 'hash')
         if (!REQUEST_HASH.test(hash)) throw new Error('invalid-hash')
-        const value = await toolJson(ROUTE_COMMIT, { repo, hash }, ctx, exec.signal)
+        const value = await toolJson(ROUTE_COMMIT, { repo, hash }, ctx, exec?.signal)
         return {
           repo,
           hash: value.hash,
@@ -2118,6 +2203,7 @@ function agentToolDefinitions(ctx) {
           author: value.author,
           committer: value.committer,
           parents: value.parents,
+          merge: value.merge ?? null,
           refs: value.refs,
           stat: value.stat,
           files: value.files.slice(0, 200),
@@ -2147,7 +2233,7 @@ function agentToolDefinitions(ctx) {
         const file = toolString(args, 'file')
         const fileError = safeRelativePath(file)
         if (fileError !== null) throw new Error(fileError)
-        return toolJson(ROUTE_PATCH, { repo, hash, file }, ctx, exec.signal)
+        return toolJson(ROUTE_PATCH, { repo, hash, file }, ctx, exec?.signal)
       },
     },
     {
@@ -2172,7 +2258,7 @@ function agentToolDefinitions(ctx) {
         const file = toolString(args, 'file')
         const fileError = safeRelativePath(file)
         if (fileError !== null) throw new Error(fileError)
-        return toolJson(ROUTE_WORKTREE_DIFF, { repo, scope, file }, ctx, exec.signal)
+        return toolJson(ROUTE_WORKTREE_DIFF, { repo, scope, file }, ctx, exec?.signal)
       },
     },
   ]
