@@ -6,6 +6,7 @@ import vm from 'node:vm'
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
 const VIEW_MODE_STORAGE_KEY = 'dsh-git-multirepo:view-mode:v1'
+const HISTORY_LAYOUT_STORAGE_KEY = 'dsh-git-multirepo:history-layout:v1'
 const TAB_PARAMS_STORAGE_KEY = 'dsh-git-multirepo:tab-params:v1'
 
 function sameDeps(left, right) {
@@ -342,7 +343,7 @@ function loadClient(fetchImpl, localStorage = new Map(), options = {}) {
   if (options.clearTimeout !== undefined) sandbox.clearTimeout = options.clearTimeout
   if (options.Date !== undefined) sandbox.Date = options.Date
   vm.runInNewContext(source, sandbox, { filename: 'client.js' })
-  const translate = (key) => key
+  const translate = options.translate ?? ((key) => key)
   const ctx = {
     get(name) {
       return ctx[name]
@@ -1520,16 +1521,13 @@ test('zh and en dictionaries expose identical keys', () => {
     'changes.refreshHint',
     'chat.add',
     'chat.addHint',
-    'chat.added',
-    'chat.addFailed',
-    'chat.dismiss',
     'chat.menuHint',
     'chat.menuLabel',
   ]
   for (const key of required) assert.ok(zhKeys.includes(key), `missing i18n key: ${key}`)
 })
 
-test('commit context menu inserts the commit into the chat input and reports the result', async () => {
+test('commit context menu inserts the commit into the chat input without a layout notice', async () => {
   const requests = []
   const inserted = []
   const focusCalls = []
@@ -1586,24 +1584,24 @@ test('commit context menu inserts the commit into the chat input and reports the
   )
   assert.deepEqual(inserted, [`[commit:repo@${hash.slice(0, 8)}]\n`], 'only a compact commit marker is inserted')
   assert.deepEqual(focusCalls, ['focus'], 'focus returns to the commit row after closing the menu')
-  const notice = findOne(renderer.tree, (node) => node.props?.['data-gm-notice'] === 'ok')
-  assert.ok(notice, 'success should be visible')
-  assert.match(textContent(notice), /chat\.added/)
-  const dismiss = findOne(notice, (node) => node.props?.['aria-label'] === 'chat.dismiss')
-  assert.ok(dismiss, 'notice should be dismissible')
-  dismiss.props.onClick()
-  await renderer.flush()
-  assert.equal(findOne(renderer.tree, (node) => node.props?.['data-gm-notice'] !== undefined), undefined)
+  assert.equal(
+    findOne(renderer.tree, (node) => node.props?.['data-gm-notice'] !== undefined),
+    undefined,
+    'no notice line is added to the layout',
+  )
+  assert.equal(findOne(renderer.tree, (node) => node.props?.role === 'status'), undefined)
 
-  // 输入框正忙时 insertText 返回 false：不插入，但要显示可见失败提示。
+  // 输入框正忙时 insertText 返回 false：静默失败，不插入也不显示提示。
   inputActions.insertText = () => false
   const retry = await openMenu()
   retry.props.onClick()
   await renderer.flush()
   assert.equal(inserted.length, 1)
-  const failure = findOne(renderer.tree, (node) => node.props?.['data-gm-notice'] === 'error')
-  assert.ok(failure, 'failure should not be silent')
-  assert.match(textContent(failure), /chat\.addFailed/)
+  assert.equal(
+    findOne(renderer.tree, (node) => node.props?.['data-gm-notice'] !== undefined),
+    undefined,
+    'failures stay silent too',
+  )
   renderer.unmount()
 })
 
@@ -1760,5 +1758,464 @@ test('reopening a cancelled commit detail starts a fresh request', async () => {
   commitRequests.at(-1).resolve(detailValue(hash, 'RESTARTED DETAIL'))
   await renderer.flush()
   assert.match(textContent(renderer.tree), /RESTARTED DETAIL/)
+  renderer.unmount()
+})
+
+function commitValue(repo, hash, subject, parents = []) {
+  return {
+    repo,
+    hash,
+    short: hash.slice(0, 8),
+    author: 'Tester',
+    date: '2026-01-01T00:00:00Z',
+    subject,
+    refs: '',
+    source: '',
+    committerDate: '2026-01-01T00:00:00Z',
+    parentCount: parents.length,
+    parents,
+    remoteOnly: false,
+  }
+}
+
+function stateFor(root, repos, commits) {
+  return {
+    root,
+    scannedAt: new Date().toISOString(),
+    repos,
+    commits,
+    total: commits.length,
+    truncated: false,
+    reposTruncated: false,
+    reposSkipped: 0,
+  }
+}
+
+function searchInput(tree) {
+  return findOne(tree, (node) => node.props?.type === 'search')
+}
+
+test('history bar keeps the search box on the right and the filter count beside it', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/layout-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  deferredRequest(requests, 'state', renderer.cwd).resolve(stateValue(renderer.cwd, 'LAYOUT SUBJECT', '1'.repeat(40)))
+  await renderer.flush()
+
+  const bar = findOne(renderer.tree, (node) => node.props?.className === 'gm-bar')
+  assert.ok(bar)
+  const barChildren = bar.children.filter(Boolean)
+  assert.equal(barChildren.at(-1).props.className, 'gm-bar-right', 'the search cluster is the last bar item')
+  const summary = findOne(barChildren[0], (node) => node.props?.className === 'gm-meta gm-summary')
+  const before = textContent(summary)
+  const search = searchInput(barChildren.at(-1))
+  assert.ok(search, 'search input lives in the right cluster')
+  assert.equal(barChildren.at(-1).children.filter(Boolean).at(-1).props.className, 'gm-search')
+
+  search.props.onChange({ currentTarget: { value: 'LAYOUT' } })
+  await renderer.flush()
+  const nextBar = findOne(renderer.tree, (node) => node.props?.className === 'gm-bar')
+  const nextLeft = findOne(nextBar.children[0], (node) => node.props?.className === 'gm-meta gm-summary')
+  assert.equal(textContent(nextLeft), before, 'query typing must not change the left summary text')
+  const right = nextBar.children.filter(Boolean).at(-1)
+  assert.equal(right.props.className, 'gm-bar-right')
+  const filtered = findOne(right, (node) => node.props?.className === 'gm-meta gm-summary-filtered')
+  assert.ok(filtered, 'shown count is inside the right cluster')
+  assert.equal(right.children.filter(Boolean).at(-1).props.className, 'gm-search')
+  assert.equal(
+    findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length,
+    0,
+    'a single repository without parent data stays a flat list',
+  )
+  renderer.unmount()
+})
+
+test('commit search also matches changed file names', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/file-search-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const value = stateValue(renderer.cwd, 'FILE SUBJECT', '2'.repeat(40))
+  value.commits[0].files = ['src/unique-file-name.ts']
+  deferredRequest(requests, 'state', renderer.cwd).resolve(value)
+  await renderer.flush()
+
+  const input = searchInput(renderer.tree)
+  input.props.onChange({ currentTarget: { value: 'unique-file-name' } })
+  await renderer.flush()
+  assert.match(textContent(renderer.tree), /FILE SUBJECT/, 'a changed file name keeps the commit visible')
+
+  input.props.onChange({ currentTarget: { value: 'no-such-file-name' } })
+  await renderer.flush()
+  assert.doesNotMatch(textContent(renderer.tree), /FILE SUBJECT/, 'non-matching file queries filter the commit out')
+  renderer.unmount()
+})
+
+test('single-repository history renders a commit graph and keeps its gutter while filtering', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/graph-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+  const [hashA, hashB, hashC] = ['a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)]
+  deferredRequest(requests, 'state', root).resolve(
+    stateFor(
+      root,
+      [{ name: 'repo', path: `${root}/repo`, branch: 'main', dirty: false, upstream: null, error: null }],
+      [
+        commitValue('repo', hashA, 'GRAPH A', [hashB]),
+        commitValue('repo', hashB, 'GRAPH B', [hashC]),
+        commitValue('repo', hashC, 'GRAPH C', []),
+      ],
+    ),
+  )
+  await renderer.flush()
+
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length, 3)
+  const graphRows = findAll(renderer.tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('gm-row-graph'))
+  assert.equal(graphRows.length, 3)
+  assert.equal(findAll(renderer.tree, (node) => node.type === 'svg' && node.props?.['aria-hidden'] === 'true').length, 3)
+
+  const input = searchInput(renderer.tree)
+  input.props.onChange({ currentTarget: { value: 'GRAPH A' } })
+  await renderer.flush()
+  const gutter = findAll(renderer.tree, (node) => node.props?.className === 'gm-graph')
+  assert.equal(gutter.length, 1, 'filtered row keeps the graph gutter')
+  assert.equal(findAll(gutter[0], (node) => node.type === 'svg').length, 0, 'graph lines are hidden while filtering')
+
+  input.props.onChange({ currentTarget: { value: '' } })
+  await renderer.flush()
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length, 3)
+  renderer.unmount()
+})
+
+test('multi-repository history renders per-repo commit trees and switches to flat timeline', async () => {
+  const requests = []
+  const storage = new Map()
+  const client = loadClient(requestFetch(requests), storage)
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/multi-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+  deferredRequest(requests, 'state', root).resolve(
+    stateFor(
+      root,
+      [
+        { name: 'one', path: `${root}/one`, branch: 'main', dirty: false, upstream: null, error: null },
+        { name: 'two', path: `${root}/two`, branch: 'dev', dirty: true, upstream: null, error: null },
+      ],
+      [
+        commitValue('one', 'd'.repeat(40), 'ONE SUBJECT', []),
+        commitValue('two', 'e'.repeat(40), 'TWO SUBJECT', []),
+      ],
+    ),
+  )
+  await renderer.flush()
+
+  // 默认处于提交树模式：每个仓库各自渲染分组卡片与独立的提交树。
+  const rootNode = findOne(renderer.tree, (node) => node.props?.className === 'gm-root')
+  assert.equal(rootNode.props['data-gm-history-layout'], 'tree')
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-tree-repo').length, 2)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length, 2)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-repo').length, 0)
+
+  // 点击工具栏「时间线」切到平铺时间线模式，去掉提交树与分组卡片。
+  const timelineBtn = findOne(
+    renderer.tree,
+    (node) => node.type === 'button' && node.props?.['data-gm-history-layout'] === 'timeline',
+  )
+  assert.ok(timelineBtn)
+  timelineBtn.props.onClick()
+  await renderer.flush()
+
+  const nextRoot = findOne(renderer.tree, (node) => node.props?.className === 'gm-root')
+  assert.equal(nextRoot.props['data-gm-history-layout'], 'timeline')
+  assert.equal(storage.get(HISTORY_LAYOUT_STORAGE_KEY), 'timeline')
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-tree-repo').length, 0)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-graph').length, 0)
+  assert.equal(findAll(renderer.tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('gm-row-graph')).length, 0)
+  assert.equal(findAll(renderer.tree, (node) => node.props?.className === 'gm-repo').length, 2)
+  renderer.unmount()
+})
+
+test('history layout restores from local storage with invalid values falling back to tree', async () => {
+  for (const [stored, expected] of [['bogus', 'tree'], ['timeline', 'timeline']]) {
+    const requests = []
+    const client = loadClient(requestFetch(requests), new Map([[HISTORY_LAYOUT_STORAGE_KEY, stored]]))
+    const renderer = new HookRenderer(client.view, null)
+    renderer.cwd = `C:/layout-${expected}`
+    renderer.props = viewProps(renderer)
+    renderer.render()
+    deferredRequest(requests, 'state', renderer.cwd).resolve(stateValue(renderer.cwd, 'ONE', 'a'.repeat(40)))
+    await renderer.flush()
+    const root = findOne(renderer.tree, (node) => node.props?.className === 'gm-root')
+    assert.equal(root.props['data-gm-history-layout'], expected)
+    renderer.unmount()
+  }
+})
+
+test('commit graph repairs inverted topology, draws merge/convergence curves cleanly and keeps detail continuity', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/topo-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+
+  const hashM = '1'.repeat(40)
+  const hashP1 = '2'.repeat(40)
+  const hashB1 = '3'.repeat(40)
+  const hashBase = '4'.repeat(40)
+  const hashMissing = '5'.repeat(40)
+
+  // 故意把公共祖先 hashBase 放到子提交 hashB1 前面（模拟时间戳倒挂）
+  deferredRequest(requests, 'state', root).resolve(
+    stateFor(
+      root,
+      [{ name: 'repo', path: `${root}/repo`, branch: 'main', dirty: false, upstream: null, error: null }],
+      [
+        commitValue('repo', hashM, 'MERGE M', [hashP1, hashB1]),
+        commitValue('repo', hashP1, 'MAIN P1', [hashBase]),
+        commitValue('repo', hashBase, 'BASE COMMIT', [hashMissing]),
+        commitValue('repo', hashB1, 'BRANCH B1', [hashBase]),
+      ],
+    ),
+  )
+  await renderer.flush()
+
+  // 1) 拓扑保序：BASE COMMIT 必须排在 MAIN P1 和 BRANCH B1 之后
+  const rows = findAll(renderer.tree, (node) => typeof node.props?.className === 'string' && node.props.className.includes('gm-row'))
+  const subjects = rows.map((row) => textContent(findOne(row, (n) => n.props?.className === 'gm-subject')))
+  assert.deepEqual(subjects, ['MERGE M', 'MAIN P1', 'BRANCH B1', 'BASE COMMIT'])
+
+  // 2) MERGE M：第二父提交 B1 应只画分叉曲线（out-curve-*），不出现多出来的垂直毛刺线
+  const mergeSvg = findOne(rows[0], (node) => node.type === 'svg' && node.props?.className === 'gm-graph-core')
+  const mergePaths = findAll(mergeSvg, (node) => node.type === 'path')
+  assert.ok(mergePaths.some((p) => String(p.props.key).startsWith('out-curve-')))
+  assert.equal(mergePaths.filter((p) => String(p.props.key).startsWith('pass-')).length, 0)
+
+  // 3) BRANCH B1：分支底端优雅弯回主干泳道（out-curve-*），不占着多余列向下拖尾
+  const branchSvg = findOne(rows[2], (node) => node.type === 'svg' && node.props?.className === 'gm-graph-core')
+  const branchPaths = findAll(branchSvg, (node) => node.type === 'path')
+  assert.ok(branchPaths.some((p) => String(p.props.key).startsWith('out-curve-')), 'branch closes cleanly back into main lane')
+
+  // 4) BASE COMMIT：窗口外父提交应画虚线收尾
+  const baseSvg = findOne(rows[3], (node) => node.type === 'svg' && node.props?.className === 'gm-graph-core')
+  const basePaths = findAll(baseSvg, (node) => node.type === 'path')
+  assert.ok(basePaths.some((p) => p.props.strokeDasharray === '2.5 2.5'), 'missing parent draws dashed truncated line')
+
+  // 5) 展开 MAIN P1 详情：左侧应渲染 .gm-graph-continuation 贯穿轨道，保证提交树不断裂
+  rows[1].props.onClick()
+  await renderer.flush()
+  const commitReq = requests.find((entry) => entry.kind === 'commit')
+  assert.ok(commitReq)
+  commitReq.resolve(detailValue(hashP1, 'MAIN P1'))
+  await renderer.flush()
+
+  const detailWrap = findOne(renderer.tree, (node) => node.props?.className === 'gm-detail-row gm-detail-row-graph')
+  assert.ok(detailWrap, 'expanded detail renders inside a graph-aligned flex wrapper')
+  const continuation = findOne(detailWrap, (node) => node.props?.className === 'gm-graph-continuation')
+  assert.ok(continuation, 'expanded detail keeps graph continuation gutter')
+  assert.ok(findAll(continuation, (node) => node.props?.className === 'gm-graph-track').length >= 2, 'both continuing lanes run along expanded detail')
+
+  renderer.unmount()
+})
+
+test('commit history loads more on scroll and reports when everything is loaded', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/load-more-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+  const repos = [{ name: 'repo', path: `${root}/repo`, branch: 'main', dirty: false, upstream: null, error: null }]
+  const hash = 'f'.repeat(40)
+  const initial = stateFor(root, repos, [commitValue('repo', hash, 'FIRST PAGE', [])])
+  initial.total = 40
+  deferredRequest(requests, 'state', root).resolve(initial)
+  await renderer.flush()
+
+  const list = findOne(renderer.tree, (node) => node.props?.className === 'gm-list')
+  assert.equal(typeof list.props.onScroll, 'function')
+  assert.ok(findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true'))
+
+  list.props.onScroll({ currentTarget: { scrollTop: 760, clientHeight: 320, scrollHeight: 1100 } })
+  await renderer.flush()
+  const firstMore = requests.find((entry) => entry.kind === 'state' && !entry.settled)
+  assert.ok(firstMore, 'scrolling to the bottom requests the next page')
+  assert.equal(firstMore.url.searchParams.get('limit'), '120')
+
+  const page = stateFor(root, repos, [commitValue('repo', hash, 'FIRST PAGE', [])])
+  page.total = 120
+  firstMore.resolve(page)
+  await renderer.flush()
+  const button = findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true')
+  assert.ok(button, 'the next page has another page available')
+  button.props.onClick()
+  await renderer.flush()
+  const secondMore = requests.find((entry) => entry.kind === 'state' && !entry.settled)
+  assert.ok(secondMore)
+  assert.equal(secondMore.url.searchParams.get('limit'), '200')
+
+  const final = stateFor(root, repos, [commitValue('repo', hash, 'FIRST PAGE', [])])
+  final.total = 120
+  secondMore.resolve(final)
+  await renderer.flush()
+  const done = findOne(renderer.tree, (node) => node.props?.className === 'gm-load-more')
+  assert.match(textContent(done), /list\.allLoaded/, 'a page without growth marks the end')
+  renderer.unmount()
+})
+
+test('history search matches full commit hashes and counts only commits without section headers', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests), new Map([[HISTORY_LAYOUT_STORAGE_KEY, 'timeline']]), {
+    translate: (key) => (key === 'summary.filtered' ? 'filtered:{count}' : key),
+  })
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/search-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const fullHash = '0123456789abcdef0123456789abcdef01234567'
+  deferredRequest(requests, 'state', renderer.cwd).resolve(stateValue(renderer.cwd, 'SEARCHABLE', fullHash))
+  await renderer.flush()
+
+  const search = findOne(renderer.tree, (node) => node.type === 'input')
+  search.props.onChange({ currentTarget: { value: fullHash } })
+  await renderer.flush()
+
+  assert.match(textContent(renderer.tree), /SEARCHABLE/, 'full commit hash should match')
+  assert.match(textContent(renderer.tree), /filtered:1/, 'filtered count must exclude section headers')
+
+  const localSection = findOne(renderer.tree, (node) => node.props?.className === 'gm-section gm-section-local')
+  localSection.props.onClick()
+  await renderer.flush()
+  assert.match(textContent(renderer.tree), /filtered:1/, 'filtered count must stay stable when collapsed')
+  renderer.unmount()
+})
+
+test('changes mode skips history fetch, disables refresh while loading and renders repo errors without empty state', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests), new Map([[VIEW_MODE_STORAGE_KEY, 'changes']]))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/changes-only-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  await renderer.flush()
+
+  assert.equal(
+    requests.filter((entry) => entry.kind === 'state').length,
+    0,
+    'mounting in changes mode must not trigger a history state request',
+  )
+  const refreshLoading = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'changes.refreshHint')
+  assert.equal(refreshLoading.props.disabled, true, 'refresh button should be disabled while changes are loading')
+
+  deferredRequest(requests, 'worktree', renderer.cwd).resolve(worktreeValue(renderer.cwd, [worktreeRepo(renderer.cwd, {
+    error: 'unsafe-config',
+  })]))
+  await renderer.flush()
+
+  const refreshReady = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'changes.refreshHint')
+  assert.equal(refreshReady.props.disabled, false, 'refresh button should re-enable after changes load')
+
+  const errorCard = findOne(renderer.tree, (node) => node.props?.['data-gm-wt-repo'] === 'repo')
+  assert.equal(errorCard.props.className, 'gm-wt-repo gm-wt-error')
+  assert.match(textContent(errorCard), /unsafe-config/)
+  assert.doesNotMatch(textContent(errorCard), /changes\.empty/)
+  renderer.unmount()
+})
+
+test('time range cutoff recomputes across midnight after refresh', async () => {
+  const dayOne = new Date(2026, 5, 10, 14, 0, 0)
+  const clock = fakeClock(dayOne.getTime())
+  const requests = []
+  const client = loadClient(requestFetch(requests), new Map(), { Date: clock.Date })
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/midnight-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+
+  const makePayload = () => {
+    const payload = stateValue(renderer.cwd, 'DAY ONE COMMIT', 'a'.repeat(40))
+    payload.scannedAt = new clock.Date().toISOString()
+    payload.commits[0].date = dayOne.toISOString()
+    payload.commits[0].committerDate = dayOne.toISOString()
+    return payload
+  }
+
+  deferredRequest(requests, 'state', renderer.cwd).resolve(makePayload())
+  await renderer.flush()
+
+  const select = findOne(renderer.tree, (node) => node.type === 'select')
+  select.props.onChange({ currentTarget: { value: 'today' } })
+  await renderer.flush()
+  assert.match(textContent(renderer.tree), /DAY ONE COMMIT/)
+
+  clock.advance(24 * 60 * 60 * 1000)
+  const refreshButton = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'action.refresh')
+  refreshButton.props.onClick()
+  await renderer.flush()
+  requests.filter((entry) => entry.kind === 'state').at(-1).resolve(makePayload())
+  await renderer.flush()
+
+  assert.doesNotMatch(textContent(renderer.tree), /DAY ONE COMMIT/, 'yesterday commit should be filtered out after midnight refresh')
+  renderer.unmount()
+})
+
+test('switching branch scope resets pagination exhaustion and commit tree omits no-match under repo error', async () => {
+  const requests = []
+  const client = loadClient(requestFetch(requests))
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/pagination-reset-workspace'
+  renderer.props = viewProps(renderer)
+  renderer.render()
+  const root = renderer.cwd
+  const repos = [
+    { name: 'ok', path: `${root}/ok`, branch: 'main', dirty: false, upstream: null, error: null },
+    { name: 'broken', path: `${root}/broken`, branch: '', dirty: null, upstream: null, error: 'unsafe-config' },
+  ]
+  const hash = 'a'.repeat(40)
+  const first = stateFor(root, repos, [commitValue('ok', hash, 'HEAD COMMIT', [])])
+  first.total = 40
+  deferredRequest(requests, 'state', root).resolve(first)
+  await renderer.flush()
+
+  const brokenCard = findOne(renderer.tree, (node) => node.props?.['data-gm-tree-repo'] === 'broken')
+  assert.ok(brokenCard)
+  assert.match(textContent(brokenCard), /unsafe-config/)
+  assert.doesNotMatch(textContent(brokenCard), /state\.noMatch/)
+
+  // Load more until exhausted on current branch.
+  findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true').props.onClick()
+  await renderer.flush()
+  const moreReq = requests.find((entry) => entry.kind === 'state' && !entry.settled)
+  const same = stateFor(root, repos, [commitValue('ok', hash, 'HEAD COMMIT', [])])
+  same.total = 40
+  moreReq.resolve(same)
+  await renderer.flush()
+  assert.match(textContent(findOne(renderer.tree, (node) => node.props?.className === 'gm-load-more')), /list\.allLoaded/)
+
+  // Switching to All branches should reset limit & exhaustion.
+  const allBranchesBtn = findOne(renderer.tree, (node) => node.type === 'button' && node.props?.title === 'branch.allHint')
+  allBranchesBtn.props.onClick()
+  await renderer.flush()
+  const allReq = requests.find((entry) => entry.kind === 'state' && !entry.settled)
+  assert.equal(allReq.url.searchParams.get('all'), '1')
+  assert.equal(allReq.url.searchParams.get('limit'), '40')
+  const allPage = stateFor(root, repos, [commitValue('ok', hash, 'ALL COMMIT', [])])
+  allPage.total = 40
+  allReq.resolve(allPage)
+  await renderer.flush()
+  assert.ok(findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true'), 'load more should be available again on all branches')
   renderer.unmount()
 })
