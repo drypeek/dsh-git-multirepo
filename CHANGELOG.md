@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.3.0 — 2026-12-03
+## 0.3.0 — 2026-12-14
 
 ### Added
 
