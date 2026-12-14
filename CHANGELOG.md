@@ -12,6 +12,7 @@ All notable changes to this project are documented here. Versions follow [Semant
 
 ### Changed
 
+- **DSH 0.3.0 compatibility.** `engines.dsh` now accepts `^0.3.0-rc.1` instead of stopping before 0.3.0. The Host routes, read-only agent tools, client slots, input insertion API and sidebar diff tabs used by the plugin are unchanged in 0.3.0; the client runs on its React 19 module table.
 - **All-branches mode** now queries `--branches --remotes` (plus detached `HEAD` when applicable) instead of `--all`, excluding internal references such as DSH `refs/agents/*` checkpoints and `refs/stash`.
 - The search box is pinned to the right edge of the history and working-tree bars, and the “shown” count sits just to its left. Typing a query no longer inserts text into the left summary, so the left side of the bar stays still.
 - Add to chat no longer renders a status line in the Git view after inserting a commit reference. Insertion succeeds or fails silently, so the commit list layout stays stable.

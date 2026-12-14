@@ -14,7 +14,7 @@
 [![license](https://img.shields.io/github/license/drypeek/dsh-git-multirepo)](https://github.com/drypeek/dsh-git-multirepo/blob/main/LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/drypeek/dsh-git-multirepo)](https://github.com/drypeek/dsh-git-multirepo/stargazers)
 ![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
-![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.5%20--%200.2.x-blue)
+![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1%2B-blue)
 ![JavaScript](https://img.shields.io/badge/language-JavaScript-yellow)
 
 ## 功能
@@ -30,7 +30,7 @@
 
 ## 安装
 
-需要 DSH 0.2.1-rc.5 到 0.2.x、Git 2.36 及以上，以及 Node.js 20+。
+需要 DSH 0.3.0-rc.1 或更新的 0.3.x、Git 2.36 及以上，以及 Node.js 20+。
 
 从 npm 安装（[dsh-git-multirepo](https://www.npmjs.com/package/dsh-git-multirepo)）。在 DSH 侧边栏打开 **插件 → 添加插件 → 安装第三方插件**，输入 `dsh-git-multirepo`；或者运行：
 

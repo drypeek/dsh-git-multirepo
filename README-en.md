@@ -14,7 +14,7 @@ This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSee
 [![license](https://img.shields.io/github/license/drypeek/dsh-git-multirepo)](https://github.com/drypeek/dsh-git-multirepo/blob/main/LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/drypeek/dsh-git-multirepo)](https://github.com/drypeek/dsh-git-multirepo/stargazers)
 ![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
-![dsh](https://img.shields.io/badge/dsh-0.2.1--rc.5%20--%200.2.x-blue)
+![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1%2B-blue)
 ![JavaScript](https://img.shields.io/badge/language-JavaScript-yellow)
 
 ## Features
@@ -28,7 +28,7 @@ This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSee
 
 ## Installation
 
-You'll need DSH 0.2.1-rc.5 through 0.2.x, Git 2.36 or newer, and a Node.js 20+ runtime.
+You'll need DSH 0.3.0-rc.1 or newer in the 0.3.x line, Git 2.36 or newer, and a Node.js 20+ runtime.
 
 Install from npm ([dsh-git-multirepo](https://www.npmjs.com/package/dsh-git-multirepo)). In the DSH desktop app, open **Plugins → Add plugin → Install a third-party plugin** and enter `dsh-git-multirepo`, or run:
 
