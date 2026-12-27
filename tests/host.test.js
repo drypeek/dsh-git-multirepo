@@ -1021,3 +1021,179 @@ test('agent tools isolate nested registered workspaces regardless of order and r
     assert.equal(detail.merge.introduced[0].subject, 'feat commit')
   }
 })
+
+/** 构造 DSH 0.4.0 风格的 Host 桩：Workspace 不含 path 字段，目录位于 workspaceRegistry.environments。 */
+function hostV04(specs) {
+  const routes = new Map()
+  const tools = new Map()
+  const envMap = new Map()
+  const workspaces = specs.map((spec, index) => {
+    const id = spec.id ?? `ws-${index + 1}`
+    const envId = spec.defaultEnvironmentId ?? `env-${index + 1}`
+    const resources = spec.dirs.map((dir) => ({ kind: 'dir', path: dir }))
+    envMap.set(envId, { id: envId, resources })
+    return {
+      id,
+      defaultEnvironmentId: envId,
+      title: spec.title ?? id,
+      sessionIds: spec.sessionIds ?? [],
+    }
+  })
+  const workspaceRegistry = {
+    list: () => workspaces,
+    environments: {
+      get: (id) => envMap.get(id),
+      mainDirectory: (id) => {
+        const env = envMap.get(id)
+        if (env === undefined) throw new Error(`no environment ${id}`)
+        return env.resources[0].path
+      },
+    },
+    resolveBySession: (sessionId) => workspaces.find((ws) => ws.sessionIds.includes(sessionId)),
+  }
+  const context = {
+    effect: (start) => start(),
+    inject: (_deps, callback) => callback({
+      get: (name) => context[name],
+      effect: (start) => start(),
+    }),
+    workspaceRegistry,
+    connection: { fetch: { register: (route) => { routes.set(route.path, route.fetch); return () => {} } } },
+    tools: {
+      register: (tool) => {
+        tools.set(tool.name, tool)
+        return () => tools.delete(tool.name)
+      },
+    },
+    systemPrompt: {
+      getSectionOrder: (name) => (name === 'TOOLS_SDK' ? 5000 : 0),
+      section: () => () => {},
+    },
+  }
+  context.get = (name) => context[name]
+  apply(context)
+  const call = async (name, params, requestOptions = {}) => {
+    const search = new URLSearchParams()
+    for (const [key, value] of Object.entries(params)) {
+      if (Array.isArray(value)) {
+        for (const item of value) search.append(key, item)
+      } else {
+        search.set(key, value)
+      }
+    }
+    const response = await routes.get(`/api/git-multirepo/${name}`)(
+      new Request(`http://localhost/api/git-multirepo/${name}?${search.toString()}`, requestOptions),
+    )
+    return { status: response.status, data: await response.json() }
+  }
+  return { call, tools }
+}
+
+test('DSH 0.4.0 workspaces without Workspace.path authorize routes via defaultEnvironmentId', async () => {
+  const repo = fixture()
+  writeFileSync(path.join(repo, 'file.txt'), 'v0.4 change\n')
+  const hash = g(repo, ['rev-parse', 'HEAD'])
+  const { call } = hostV04([{ id: 'ws-040', dirs: [repo] }])
+
+  const state = await call('state', { root: repo })
+  assert.equal(state.status, 200)
+  assert.equal(state.data.repos.length, 1)
+  assert.equal(state.data.repos[0].dirty, true)
+
+  const worktree = await call('worktree', { root: repo })
+  assert.equal(worktree.status, 200)
+  assert.equal(worktree.data.dirtyRepos, 1)
+
+  const commit = await call('commit', { repo, hash })
+  assert.equal(commit.status, 200)
+  assert.equal(commit.data.hash, hash)
+
+  const diff = await call('worktree-diff', { repo, scope: 'unstaged', file: 'file.txt' })
+  assert.equal(diff.status, 200)
+  assert.equal(diff.data.additions, 1)
+})
+
+test('DSH 0.4.0 multi-folder workspace aggregates repos across roots with disambiguated names', async () => {
+  const folderA = path.join(root, `mf-a-${next++}`, 'app')
+  const folderB = path.join(root, `mf-b-${next++}`, 'app')
+  const outside = fixture()
+  mkdirSync(path.dirname(folderA), { recursive: true })
+  mkdirSync(path.dirname(folderB), { recursive: true })
+  const repoA = fixtureAt(folderA)
+  const repoB = fixtureAt(folderB)
+  writeFileSync(path.join(repoA, 'a.txt'), 'from A\n')
+  g(repoA, ['add', '.'])
+  g(repoA, ['commit', '-qm', 'COMMIT FROM A'])
+  writeFileSync(path.join(repoB, 'b.txt'), 'from B\n')
+  g(repoB, ['add', '.'])
+  g(repoB, ['commit', '-qm', 'COMMIT FROM B'])
+  writeFileSync(path.join(repoB, 'dirty.txt'), 'untracked in B\n')
+
+  const { call } = hostV04([{ id: 'ws-multi', dirs: [repoA, repoB] }])
+
+  const state = await call('state', { root: [repoA, repoB] })
+  assert.equal(state.status, 200)
+  assert.equal(state.data.repos.length, 2)
+  assert.equal(state.data.roots.length, 2)
+  const names = state.data.repos.map((entry) => entry.name)
+  assert.equal(new Set(names).size, 2, 'colliding folder basenames must be disambiguated')
+  const subjects = state.data.commits.map((commit) => commit.subject)
+  assert.ok(subjects.includes('COMMIT FROM A'))
+  assert.ok(subjects.includes('COMMIT FROM B'))
+
+  const worktree = await call('worktree', { root: [repoA, repoB] })
+  assert.equal(worktree.status, 200)
+  assert.equal(worktree.data.totalRepos, 2)
+  assert.equal(worktree.data.dirtyRepos, 1)
+  assert.equal(worktree.data.repos[0].path, realpathSync.native(repoB))
+
+  const fetched = await call('fetch', { root: [repoA, repoB] }, { method: 'POST' })
+  assert.equal(fetched.status, 200)
+  assert.equal(fetched.data.results.length, 2)
+
+  const rejected = await call('state', { root: [repoA, outside] })
+  assert.equal(rejected.status, 403)
+  assert.equal(rejected.data.error, 'outside-workspace')
+})
+
+test('DSH 0.4.0 agent tools inspect all folders in the session environment and isolate other workspaces', async () => {
+  const dirA = fixture()
+  const dirB = fixture()
+  const otherWs = fixture()
+  writeFileSync(path.join(dirB, 'extra.txt'), 'in second folder\n')
+  g(dirB, ['add', '.'])
+  g(dirB, ['commit', '-qm', 'SECOND FOLDER COMMIT'])
+  const hashB = g(dirB, ['rev-parse', 'HEAD'])
+  writeFileSync(path.join(dirB, 'wip.txt'), 'uncommitted\n')
+
+  const { tools } = hostV04([
+    { id: 'ws-session', dirs: [dirA, dirB], sessionIds: ['sess-1'] },
+    { id: 'ws-other', dirs: [otherWs], sessionIds: ['sess-2'] },
+  ])
+  const exec = {
+    signal: new AbortController().signal,
+    agent: { session: { id: 'sess-1', header: { cwd: dirA } } },
+  }
+
+  const state = await tools.get('git_multirepo_state').execute({}, exec)
+  assert.equal(state.repos.length, 2, 'default state call should cover every folder of the session environment')
+  assert.ok(state.commits.some((commit) => commit.subject === 'SECOND FOLDER COMMIT'))
+
+  const changes = await tools.get('git_multirepo_changes').execute({}, exec)
+  assert.equal(changes.dirtyRepos, 1)
+  assert.equal(changes.repos[0].path, realpathSync.native(dirB))
+
+  const detail = await tools.get('git_multirepo_commit').execute({ repo: dirB, hash: hashB }, exec)
+  assert.equal(detail.subject, 'SECOND FOLDER COMMIT')
+
+  await assert.rejects(
+    tools.get('git_multirepo_state').execute({ root: otherWs }, exec),
+    /invalid-root/,
+    'session must not inspect a different workspace',
+  )
+  await assert.rejects(
+    tools.get('git_multirepo_commit').execute({ repo: otherWs, hash: hashB }, exec),
+    /invalid-repo/,
+    'session must not read commits from a different workspace',
+  )
+})

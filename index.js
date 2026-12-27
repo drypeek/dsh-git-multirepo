@@ -667,6 +667,58 @@ function canonicalPath(value) {
   }
 }
 
+/** 单次请求最多扫描的工作区目录数（对应 DSH 0.4.0 多目录工作区）。 */
+const MAX_ROOTS = 32
+
+/**
+ * 判断规范化路径 resolved 是否位于规范化目录 base 之内（含相等）。
+ * @param {string} base 规范化基准目录。
+ * @param {string} resolved 规范化目标路径。
+ */
+function isPathInside(base, resolved) {
+  const relative = path.relative(base, resolved)
+  return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+}
+
+/**
+ * 读取单个已注册工作区关联的所有本地目录（规范化后的真实路径）。
+ * 兼容 DSH 0.4.0+（defaultEnvironmentId -> workspaceRegistry.environments）
+ * 与旧版/测试桩（workspace.path）。
+ * @param {any} ctx cordis 上下文。
+ * @param {any} workspace 工作区记录。
+ * @returns {string[]} 去重后的规范化目录路径列表。
+ */
+function workspaceDirectories(ctx, workspace) {
+  const dirs = []
+  const seen = new Set()
+  const add = (candidate) => {
+    if (typeof candidate !== 'string' || candidate === '') return
+    const base = canonicalPath(candidate)
+    if (base === null || seen.has(base)) return
+    seen.add(base)
+    dirs.push(base)
+  }
+  const envId = workspace?.defaultEnvironmentId
+  const environments = ctx?.workspaceRegistry?.environments
+  if (typeof envId === 'string' && envId !== '' && environments !== undefined && environments !== null) {
+    try {
+      const env = typeof environments.get === 'function' ? environments.get(envId) : undefined
+      if (Array.isArray(env?.resources)) {
+        for (const resource of env.resources) {
+          if (resource?.kind === 'dir') add(resource.path)
+        }
+      }
+      if (dirs.length === 0 && typeof environments.mainDirectory === 'function') {
+        add(environments.mainDirectory(envId))
+      }
+    } catch {
+      // 跳过异常环境记录，回退到兼容字段。
+    }
+  }
+  if (typeof workspace?.path === 'string' && workspace.path !== '') add(workspace.path)
+  return dirs
+}
+
 /**
  * 判断目标路径是否位于某个已注册工作区之内。
  * @param {any} ctx cordis 上下文。
@@ -685,14 +737,9 @@ function isInsideWorkspace(ctx, target) {
   if (resolved === null) return false
 
   for (const workspace of workspaces) {
-    if (typeof workspace?.path !== 'string' || workspace.path === '') continue
-    const base = canonicalPath(workspace.path)
-    if (base === null) continue
-    const relative = path.relative(base, resolved)
-    if (relative === '') return true
-    if (relative === '..' || relative.startsWith(`..${path.sep}`)) continue
-    if (path.isAbsolute(relative)) continue
-    return true
+    for (const base of workspaceDirectories(ctx, workspace)) {
+      if (isPathInside(base, resolved)) return true
+    }
   }
   return false
 }
@@ -853,15 +900,126 @@ function repoDisplayName(root, repo) {
 }
 
 /**
+ * 为多目录工作区的每个根目录分配唯一且可读的前缀标签。
+ * @param {string[]} roots 规范化后的根目录列表。
+ * @returns {string[]} 与 roots 等长的唯一标签列表。
+ */
+function buildRootLabels(roots) {
+  const baseLabels = roots.map((root) => path.basename(root) || root)
+  const counts = new Map()
+  for (const label of baseLabels) counts.set(label, (counts.get(label) ?? 0) + 1)
+
+  const used = new Set()
+  return roots.map((root, index) => {
+    let candidate = baseLabels[index]
+    if ((counts.get(candidate) ?? 0) > 1) {
+      const parent = path.basename(path.dirname(root))
+      if (parent !== '' && parent !== candidate) candidate = `${parent}/${candidate}`
+    }
+    if (!used.has(candidate)) {
+      used.add(candidate)
+      return candidate
+    }
+    let suffix = 2
+    while (used.has(`${candidate} (${suffix})`)) suffix += 1
+    const unique = `${candidate} (${suffix})`
+    used.add(unique)
+    return unique
+  })
+}
+
+/**
+ * 在一个或多个工作区根目录下发现所有 git 仓库，去重并为多目录场景分配唯一展示名。
+ * 单根目录时行为与原 discoverRepos + repoDisplayName 完全一致。
+ * @param {string[]} roots 规范化后的根目录列表（至少 1 项）。
+ * @param {number} maxDepth 最大递归深度。
+ * @param {AbortSignal} [signal] 请求取消信号。
+ * @returns {Promise<{ repos: string[], nameByRepo: Map<string, string>, truncated: boolean }>}
+ */
+async function discoverReposAcrossRoots(roots, maxDepth, signal) {
+  if (roots.length === 1) {
+    const discovered = await discoverRepos(roots[0], maxDepth, signal)
+    const nameByRepo = new Map()
+    for (const repo of discovered.repos) nameByRepo.set(repo, repoDisplayName(roots[0], repo))
+    return { repos: discovered.repos, nameByRepo, truncated: discovered.truncated }
+  }
+
+  const labels = buildRootLabels(roots)
+  const repos = []
+  const seenRepos = new Set()
+  const usedNames = new Set()
+  const nameByRepo = new Map()
+  let truncated = false
+
+  for (let index = 0; index < roots.length; index += 1) {
+    signal?.throwIfAborted()
+    if (repos.length >= MAX_REPOS) {
+      truncated = true
+      break
+    }
+    const root = roots[index]
+    const label = labels[index]
+    const discovered = await discoverRepos(root, maxDepth, signal)
+    if (discovered.truncated) truncated = true
+    for (const repo of discovered.repos) {
+      const canonical = canonicalPath(repo) ?? repo
+      if (seenRepos.has(canonical)) continue
+      if (repos.length >= MAX_REPOS) {
+        truncated = true
+        break
+      }
+      seenRepos.add(canonical)
+      repos.push(repo)
+      const relative = path.relative(root, repo)
+      let name = relative === '' ? label : `${label}/${relative.split(path.sep).join('/')}`
+      if (usedNames.has(name)) {
+        let suffix = 2
+        while (usedNames.has(`${name} (${suffix})`)) suffix += 1
+        name = `${name} (${suffix})`
+      }
+      usedNames.add(name)
+      nameByRepo.set(repo, name)
+    }
+  }
+
+  return { repos, nameByRepo, truncated }
+}
+
+/**
+ * 解析并校验请求中的一个或多个 root 查询参数（支持 DSH 0.4.0 多目录工作区）。
+ * @param {URL} url 请求 URL。
+ * @param {any} ctx cordis 上下文。
+ * @returns {{ root: string, roots: string[] } | { error: Response }}
+ */
+function resolveRequestRoots(url, ctx) {
+  const requested = url.searchParams.getAll('root')
+  if (requested.length === 0) return { error: jsonResponse(400, { error: 'invalid-root', root: '' }) }
+  const roots = []
+  const seen = new Set()
+  for (const candidate of requested) {
+    const resolved = resolveWorkspaceRoot(candidate)
+    if (resolved === null) return { error: jsonResponse(400, { error: 'invalid-root', root: candidate ?? '' }) }
+    if (!isInsideWorkspace(ctx, resolved)) return { error: jsonResponse(403, { error: 'outside-workspace', root: resolved }) }
+    if (seen.has(resolved)) continue
+    seen.add(resolved)
+    roots.push(resolved)
+    if (roots.length >= MAX_ROOTS) break
+  }
+  return { root: roots[0], roots }
+}
+
+/**
  * 读取单个仓库的分支、脏状态与提交列表。
  * @param {string} repo 仓库绝对路径。
  * @param {string} root 工作区根目录，用于生成展示名。
  * @param {number} limit 每个仓库取多少条提交。
  * @param {boolean} allBranches 是否取所有分支。
  * @param {AbortSignal} [signal] 请求取消信号。
+ * @param {any} [ctx] cordis 上下文。
+ * @param {string} [displayName] 预计算的仓库展示名（多目录工作区用于消歧）。
  */
-async function readRepo(repo, root, limit, allBranches, signal, ctx) {
-  const name = repoDisplayName(root, repo)
+async function readRepo(repo, root, limit, allBranches, signal, ctx, displayName) {
+  const name = typeof displayName === 'string' && displayName !== '' ? displayName : repoDisplayName(root, repo)
 
   const logArgs = [
     'log',
@@ -975,7 +1133,8 @@ async function readRepo(repo, root, limit, allBranches, signal, ctx) {
  * @param {{ root: string, limit: number, maxDepth: number, allBranches: boolean }} request
  */
 async function collect(request) {
-  const discovered = await discoverRepos(request.root, request.maxDepth, request.signal)
+  const effectiveRoots = Array.isArray(request.roots) && request.roots.length > 0 ? request.roots : [request.root]
+  const discovered = await discoverReposAcrossRoots(effectiveRoots, request.maxDepth, request.signal)
   const verified = await filterRepoRoots(discovered.repos, request.ctx, request.signal)
   const repos = verified.repos
   const details = new Array(repos.length)
@@ -991,13 +1150,15 @@ async function collect(request) {
         const index = cursor
         cursor += 1
         if (index >= repos.length) return
+        const repo = repos[index]
         const detail = await readRepo(
-          repos[index],
+          repo,
           request.root,
           request.limit,
           request.allBranches,
           request.signal,
           request.ctx,
+          discovered.nameByRepo.get(repo),
         )
         const retained = []
         for (const commit of detail.commits) {
@@ -1027,6 +1188,7 @@ async function collect(request) {
 
   return {
     root: request.root,
+    ...(effectiveRoots.length > 1 ? { roots: effectiveRoots } : {}),
     scannedAt: new Date().toISOString(),
     repos: details,
     commits,
@@ -1067,9 +1229,9 @@ function capChangeEntries(detail) {
  * @param {any} ctx cordis 上下文。
  * @returns {Promise<any>} 仓库改动详情。
  */
-async function readWorktreeRepo(repo, root, signal, ctx) {
+async function readWorktreeRepo(repo, root, signal, ctx, displayName) {
   const detail = {
-    name: repoDisplayName(root, repo),
+    name: typeof displayName === 'string' && displayName !== '' ? displayName : repoDisplayName(root, repo),
     path: repo,
     branch: '',
     upstream: null,
@@ -1154,11 +1316,12 @@ async function readWorktreeRepo(repo, root, signal, ctx) {
  * @returns {Promise<any>} 工作区改动响应体。
  */
 async function collectWorktree(request) {
-  const discovered = await discoverRepos(request.root, request.maxDepth, request.signal)
+  const effectiveRoots = Array.isArray(request.roots) && request.roots.length > 0 ? request.roots : [request.root]
+  const discovered = await discoverReposAcrossRoots(effectiveRoots, request.maxDepth, request.signal)
   const verified = await filterRepoRoots(discovered.repos, request.ctx, request.signal)
   const details = await boundedMap(
     verified.repos,
-    (repo) => readWorktreeRepo(repo, request.root, request.signal, request.ctx),
+    (repo) => readWorktreeRepo(repo, request.root, request.signal, request.ctx, discovered.nameByRepo.get(repo)),
     request.signal,
   )
   const changed = details
@@ -1194,6 +1357,7 @@ async function collectWorktree(request) {
 
   return {
     root: request.root,
+    ...(effectiveRoots.length > 1 ? { roots: effectiveRoots } : {}),
     scannedAt: new Date().toISOString(),
     totalRepos: details.length,
     dirtyRepos: changed.length,
@@ -1304,23 +1468,22 @@ async function runRequest(request, ctx, handler) {
  */
 async function handleState(request, ctx) {
   const url = new URL(request.url)
-  const requested = url.searchParams.get('root')
-  const root = resolveWorkspaceRoot(requested)
-  if (root === null) return jsonResponse(400, { error: 'invalid-root', root: requested ?? '' })
-  if (!isInsideWorkspace(ctx, root)) return jsonResponse(403, { error: 'outside-workspace', root })
+  const resolved = resolveRequestRoots(url, ctx)
+  if ('error' in resolved) return resolved.error
+  const { root, roots } = resolved
 
   const limit = Math.floor(Math.min(Math.max(Number(url.searchParams.get('limit') ?? 40) || 40, 1), 500))
   const maxDepth = Math.floor(
     Math.min(Math.max(Number(url.searchParams.get('depth') ?? 4) || 4, 1), 10),
   )
   const allBranches = url.searchParams.get('all') === '1'
-  const cacheKey = `${root}|${limit}|${maxDepth}|${allBranches}`
+  const cacheKey = `${roots.join('\0')}|${limit}|${maxDepth}|${allBranches}`
 
   pruneCache(stateCache, STATE_CACHE_TTL)
   const cached = stateCache.get(cacheKey)
   if (cached !== undefined) return jsonResponse(200, cached.value)
 
-  const value = await collect({ root, limit, maxDepth, allBranches, signal: request.signal, ctx })
+  const value = await collect({ root, roots, limit, maxDepth, allBranches, signal: request.signal, ctx })
   if (!request.signal.aborted) setBoundedCache(stateCache, cacheKey, value, STATE_CACHE_LIMIT, STATE_CACHE_BYTE_LIMIT)
   return jsonResponse(200, value)
 }
@@ -1461,18 +1624,17 @@ async function handleCommit(request, ctx) {
  */
 async function handleFetch(request, ctx) {
   const url = new URL(request.url)
-  const requested = url.searchParams.get('root')
-  const root = resolveWorkspaceRoot(requested)
-  if (root === null) return jsonResponse(400, { error: 'invalid-root', root: requested ?? '' })
-  if (!isInsideWorkspace(ctx, root)) return jsonResponse(403, { error: 'outside-workspace', root })
-  // 同一工作区同时只允许一个 fetch；否则并发请求会成倍放大网络与进程开销。
-  if (fetchLocks.has(root)) return jsonResponse(409, { error: 'fetch-in-progress', root })
+  const resolved = resolveRequestRoots(url, ctx)
+  if ('error' in resolved) return resolved.error
+  const { root, roots } = resolved
+  // 同一工作区任意根目录同时只允许一个 fetch；否则并发请求会成倍放大网络与进程开销。
+  if (roots.some((entry) => fetchLocks.has(entry))) return jsonResponse(409, { error: 'fetch-in-progress', root })
 
   const control = new AbortController()
   const abort = () => control.abort()
   request.signal.addEventListener('abort', abort, { once: true })
   if (request.signal.aborted) abort()
-  fetchLocks.set(root, control)
+  for (const entry of roots) fetchLocks.set(entry, control)
   const deadline = setTimeout(() => control.abort(), FETCH_TOTAL_TIMEOUT_MS)
   const started = Date.now()
   const results = []
@@ -1483,11 +1645,11 @@ async function handleFetch(request, ctx) {
 
   try {
     const signal = control.signal
-    const discovered = await discoverRepos(root, maxDepth, signal)
+    const discovered = await discoverReposAcrossRoots(roots, maxDepth, signal)
     const verified = await filterRepoRoots(discovered.repos, ctx, signal)
     for (const repo of verified.skipped) {
       results.push({
-        name: repoDisplayName(root, repo),
+        name: discovered.nameByRepo.get(repo) ?? repoDisplayName(root, repo),
         path: repo,
         ok: false,
         message: 'not-a-repository-root',
@@ -1501,7 +1663,7 @@ async function handleFetch(request, ctx) {
         for (;;) {
           const repo = queue.shift()
           if (repo === undefined || signal.aborted) return
-          const name = repoDisplayName(root, repo)
+          const name = discovered.nameByRepo.get(repo) ?? repoDisplayName(root, repo)
           const begin = Date.now()
           const outcome = await git(['fetch', '--all', '--prune', '--quiet', '--no-recurse-submodules'], repo, {
             timeout: FETCH_TIMEOUT_MS,
@@ -1525,6 +1687,7 @@ async function handleFetch(request, ctx) {
     worktreeCache.clear()
     return jsonResponse(200, {
       root,
+      ...(roots.length > 1 ? { roots } : {}),
       fetchedAt: new Date().toISOString(),
       durationMs: Date.now() - started,
       timedOut: control.signal.aborted && !request.signal.aborted,
@@ -1535,7 +1698,9 @@ async function handleFetch(request, ctx) {
   } finally {
     clearTimeout(deadline)
     request.signal.removeEventListener('abort', abort)
-    if (fetchLocks.get(root) === control) fetchLocks.delete(root)
+    for (const entry of roots) {
+      if (fetchLocks.get(entry) === control) fetchLocks.delete(entry)
+    }
   }
 }
 
@@ -1722,21 +1887,20 @@ async function readUntrackedPreview(repo, file, options) {
  */
 async function handleWorktree(request, ctx) {
   const url = new URL(request.url)
-  const requested = url.searchParams.get('root')
-  const root = resolveWorkspaceRoot(requested)
-  if (root === null) return jsonResponse(400, { error: 'invalid-root', root: requested ?? '' })
-  if (!isInsideWorkspace(ctx, root)) return jsonResponse(403, { error: 'outside-workspace', root })
+  const resolved = resolveRequestRoots(url, ctx)
+  if ('error' in resolved) return resolved.error
+  const { root, roots } = resolved
 
   const maxDepth = Math.floor(
     Math.min(Math.max(Number(url.searchParams.get('depth') ?? 4) || 4, 1), 10),
   )
-  const cacheKey = `${root}|${maxDepth}`
+  const cacheKey = `${roots.join('\0')}|${maxDepth}`
 
   pruneCache(worktreeCache, WORKTREE_CACHE_TTL)
   const cached = worktreeCache.get(cacheKey)
   if (cached !== undefined) return jsonResponse(200, cached.value)
 
-  const value = await collectWorktree({ root, maxDepth, signal: request.signal, ctx })
+  const value = await collectWorktree({ root, roots, maxDepth, signal: request.signal, ctx })
   if (!request.signal.aborted) {
     setBoundedCache(worktreeCache, cacheKey, value, WORKTREE_CACHE_LIMIT, WORKTREE_CACHE_BYTE_LIMIT)
   }
@@ -1800,13 +1964,21 @@ const INTERNAL_READ_ROUTES = {
 }
 
 /**
- * 构造内部查询请求，复用既有路由处理器。
+ * 构造内部查询请求，复用既有路由处理器。支持同名数组参数（例如多目录工作区的多个 root）。
  * @param {string} route 路由。
- * @param {Record<string, string>} params 查询参数。
+ * @param {Record<string, string | string[]>} params 查询参数。
  * @param {AbortSignal} [signal] 取消信号。
  */
 function internalRequest(route, params, signal) {
-  return new Request(`http://127.0.0.1${route}?${new URLSearchParams(params).toString()}`, { signal })
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (Array.isArray(value)) {
+      for (const item of value) search.append(key, item)
+    } else if (value !== undefined) {
+      search.set(key, value)
+    }
+  }
+  return new Request(`http://127.0.0.1${route}?${search.toString()}`, { signal })
 }
 
 /**
@@ -1924,11 +2096,34 @@ function toolOptionalString(args, name) {
 }
 
 /**
- * 判断 target 是否位于某个已注册工作区内，返回该工作区的真实路径。
+ * 解析当前会话所属工作区的全部已注册目录。
+ * 优先按 DSH 0.4.0 的 `workspaceRegistry.resolveBySession(sessionId)` 查会话归属工作区及其环境目录；
+ * 旧宿主或未归属会话回退到按 `session.header.cwd` 最长前缀匹配的工作区目录列表。
  * @param {any} ctx cordis 上下文。
- * @param {string} target 目标绝对路径。
+ * @param {any} exec 工具执行上下文。
+ * @returns {string[] | null} 该会话所属工作区的规范化目录列表；不属于任何已注册工作区时返回 null。
  */
-function workspaceContaining(ctx, target) {
+function sessionWorkspaceDirectories(ctx, exec) {
+  const sessionCwd = exec?.agent?.session?.header?.cwd
+  const sessionRoot = typeof sessionCwd === 'string' && sessionCwd !== '' ? resolveWorkspaceRoot(sessionCwd) : null
+  const sessionId = exec?.agent?.session?.id ?? exec?.agent?.session?.header?.id
+
+  if (typeof sessionId === 'string' && sessionId !== '' && typeof ctx?.workspaceRegistry?.resolveBySession === 'function') {
+    try {
+      const owned = ctx.workspaceRegistry.resolveBySession(sessionId)
+      if (owned !== undefined && owned !== null) {
+        const dirs = workspaceDirectories(ctx, owned)
+        if (sessionRoot !== null && isInsideWorkspace(ctx, sessionRoot) && !dirs.some((dir) => isPathInside(dir, sessionRoot))) {
+          dirs.unshift(sessionRoot)
+        }
+        if (dirs.length > 0) return dirs
+      }
+    } catch {
+      // 回退到按目录匹配。
+    }
+  }
+
+  if (sessionRoot === null) return null
   let workspaces
   try {
     workspaces = ctx?.workspaceRegistry?.list?.()
@@ -1936,47 +2131,71 @@ function workspaceContaining(ctx, target) {
     return null
   }
   if (!Array.isArray(workspaces)) return null
-  const resolved = canonicalPath(target)
-  if (resolved === null) return null
-  let best = null
+
+  let bestLength = -1
+  let bestDirs = null
   for (const workspace of workspaces) {
-    if (typeof workspace?.path !== 'string' || workspace.path === '') continue
-    const base = canonicalPath(workspace.path)
-    if (base === null) continue
-    const relative = path.relative(base, resolved)
-    if (relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) {
-      if (best === null || base.length > best.length) best = base
+    const dirs = workspaceDirectories(ctx, workspace)
+    for (const base of dirs) {
+      if (isPathInside(base, sessionRoot) && base.length > bestLength) {
+        bestLength = base.length
+        bestDirs = dirs
+      }
     }
   }
-  return best
+  return bestDirs
 }
 
 /**
- * 解析工具的工作区根：默认使用会话 cwd；显式 root 必须位于会话 cwd 所属的
- * 已注册工作区内，避免模型借用本插件读取另一个已注册工作区的仓库。
+ * 解析工具的工作区根列表：
+ * - 显式传入 root 时，必须位于当前会话所属工作区之内（避免跨工作区越权）；
+ * - 未传 root 时，单目录工作区返回 `[sessionRoot]`，DSH 0.4.0 多目录工作区返回会话所属工作区的全部有效目录。
  * @param {unknown} value 工具传入的 root。
  * @param {any} exec 工具执行上下文。
  * @param {any} ctx cordis 上下文。
- * @returns {string | null} 工作区根；非法或越界时为 null。
+ * @returns {string[] | null} 工作区根目录列表；非法或越界时为 null。
  */
-function toolRoot(value, exec, ctx) {
+function toolRoots(value, exec, ctx) {
   const sessionCwd = exec?.agent?.session?.header?.cwd
-  const explicit = typeof value === 'string' && value.trim() !== '' ? value : undefined
-  const candidate = explicit ?? (typeof sessionCwd === 'string' && sessionCwd !== '' ? sessionCwd : undefined)
-  if (candidate === undefined) return null
-  const root = resolveWorkspaceRoot(candidate)
-  if (root === null) return null
-  if (explicit === undefined) return root
   const sessionRoot = typeof sessionCwd === 'string' && sessionCwd !== '' ? resolveWorkspaceRoot(sessionCwd) : null
-  if (sessionRoot === null) return null
-  const sessionWorkspace = workspaceContaining(ctx, sessionRoot)
-  if (sessionWorkspace === null) return root === sessionRoot ? root : null
-  return workspaceContaining(ctx, root) === sessionWorkspace ? root : null
+  const allowedDirs = sessionWorkspaceDirectories(ctx, exec)
+  const explicit = typeof value === 'string' && value.trim() !== '' ? value : undefined
+
+  if (explicit !== undefined) {
+    const root = resolveWorkspaceRoot(explicit)
+    if (root === null) return null
+    if (allowedDirs === null) return sessionRoot !== null && root === sessionRoot ? [root] : null
+    return allowedDirs.some((dir) => isPathInside(dir, root)) ? [root] : null
+  }
+
+  if (allowedDirs !== null && allowedDirs.length > 1) {
+    const roots = []
+    const seen = new Set()
+    const addExisting = (candidate) => {
+      const resolved = resolveWorkspaceRoot(candidate)
+      if (resolved === null || seen.has(resolved)) return
+      seen.add(resolved)
+      roots.push(resolved)
+    }
+    if (sessionRoot !== null) addExisting(sessionRoot)
+    for (const dir of allowedDirs) {
+      if (sessionRoot !== null && isPathInside(dir, sessionRoot)) continue
+      addExisting(dir)
+    }
+    if (roots.length > 0) return roots
+  }
+
+  if (sessionRoot !== null) return [sessionRoot]
+  if (allowedDirs !== null) {
+    const existing = allowedDirs.map((dir) => resolveWorkspaceRoot(dir)).filter((dir) => dir !== null)
+    if (existing.length > 0) return existing
+  }
+  return null
 }
 
 /**
- * 解析工具传入的仓库路径，并限制在会话 cwd 所属的已注册工作区内。
- * 与 toolRoot 使用同一工作区边界，避免提交/差异工具绕过 root 限制读取其他工作区。
+ * 解析工具传入的仓库路径，并限制在当前会话所属的已注册工作区内。
+ * 与 toolRoots 使用同一工作区边界，避免提交/差异工具绕过 root 限制读取其他工作区。
  * @param {string} value 工具传入的 repo 路径。
  * @param {any} exec 工具执行上下文。
  * @param {any} ctx cordis 上下文。
@@ -1985,13 +2204,15 @@ function toolRoot(value, exec, ctx) {
 function toolRepo(value, exec, ctx) {
   const repo = resolveWorkspaceRoot(value)
   if (repo === null) return null
+  const allowedDirs = sessionWorkspaceDirectories(ctx, exec)
+  if (allowedDirs !== null) {
+    return allowedDirs.some((dir) => isPathInside(dir, repo)) ? repo : null
+  }
   const sessionCwd = exec?.agent?.session?.header?.cwd
   if (typeof sessionCwd !== 'string' || sessionCwd === '') return null
   const sessionRoot = resolveWorkspaceRoot(sessionCwd)
   if (sessionRoot === null) return null
-  const sessionWorkspace = workspaceContaining(ctx, sessionRoot)
-  if (sessionWorkspace === null) return repo === sessionRoot ? repo : null
-  return workspaceContaining(ctx, repo) === sessionWorkspace ? repo : null
+  return repo === sessionRoot ? repo : null
 }
 
 /** 仓库摘要，去掉体积大且与决策无关的字段。 */
@@ -2125,15 +2346,16 @@ function agentToolDefinitions(ctx) {
       output: TOOL_OUTPUT,
       timeoutMs: TOOL_REQUEST_TIMEOUT_MS,
       async execute(args, exec) {
-        const root = toolRoot(toolOptionalString(args, 'root'), exec, ctx)
-        if (root === null) throw new Error('invalid-root: no workspace root in this session')
+        const roots = toolRoots(toolOptionalString(args, 'root'), exec, ctx)
+        if (roots === null) throw new Error('invalid-root: no workspace root in this session')
         const value = await toolJson(ROUTE_STATE, {
-          root,
+          root: roots,
           limit: String(toolNumber(args, 'limit', 20, 1, 100)),
           all: '0',
         }, ctx, exec?.signal)
         return {
           root: value.root,
+          ...(Array.isArray(value.roots) ? { roots: value.roots } : {}),
           repos: value.repos.map(compactRepo),
           commits: value.commits.slice(0, 200).map(compactCommit),
           total: value.total,
@@ -2156,14 +2378,15 @@ function agentToolDefinitions(ctx) {
       output: TOOL_OUTPUT,
       timeoutMs: TOOL_REQUEST_TIMEOUT_MS,
       async execute(args, exec) {
-        const root = toolRoot(toolOptionalString(args, 'root'), exec, ctx)
-        if (root === null) throw new Error('invalid-root: no workspace root in this session')
+        const roots = toolRoots(toolOptionalString(args, 'root'), exec, ctx)
+        if (roots === null) throw new Error('invalid-root: no workspace root in this session')
         const value = await toolJson(ROUTE_WORKTREE, {
-          root,
+          root: roots,
           depth: String(toolNumber(args, 'depth', 4, 1, 10)),
         }, ctx, exec?.signal)
         return {
           root: value.root,
+          ...(Array.isArray(value.roots) ? { roots: value.roots } : {}),
           totalRepos: value.totalRepos,
           dirtyRepos: value.dirtyRepos,
           cleanRepos: value.cleanRepos,
