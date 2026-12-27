@@ -378,6 +378,7 @@ function loadClient(fetchImpl, localStorage = new Map(), options = {}) {
       },
     },
   }
+  if (options.workspaces !== undefined) ctx.workspaces = options.workspaces
   if (options.uiConversation !== 'deferred') ctx.uiConversation = uiConversation
   sandbox.client.apply(ctx)
   return {
@@ -2218,4 +2219,82 @@ test('switching branch scope resets pagination exhaustion and commit tree omits 
   await renderer.flush()
   assert.ok(findOne(renderer.tree, (node) => node.props?.['data-gm-load-more'] === 'true'), 'load more should be available again on all branches')
   renderer.unmount()
+})
+
+test('DSH 0.4.0 multi-folder workspace sends all environment folders and reacts to environment updates', async () => {
+  const requests = []
+  let environments = [
+    {
+      environmentId: 'env-1',
+      resources: [
+        { kind: 'dir', path: 'C:/multi/web' },
+        { kind: 'dir', path: 'C:/multi/api' },
+      ],
+    },
+  ]
+  const envListeners = new Set()
+  const workspacesService = {
+    environments: {
+      getSnapshot: () => environments,
+      subscribe: (listener) => {
+        envListeners.add(listener)
+        return () => envListeners.delete(listener)
+      },
+    },
+  }
+  const workspacesSnapshot = {
+    items: [
+      {
+        workspaceId: 'ws-1',
+        defaultEnvironmentId: 'env-1',
+        sessionIds: ['session'],
+      },
+    ],
+  }
+  const client = loadClient(requestFetch(requests), new Map(), { workspaces: workspacesService })
+  const renderer = new HookRenderer(client.view, null)
+  renderer.cwd = 'C:/multi/web'
+  renderer.props = {
+    ...viewProps(renderer),
+    useWorkspaces: (selector) => selector(workspacesSnapshot),
+  }
+  renderer.render()
+
+  const firstState = requests.find((entry) => entry.kind === 'state')
+  assert.ok(firstState, 'initial history request should be issued')
+  assert.deepEqual(firstState.url.searchParams.getAll('root'), ['C:/multi/web', 'C:/multi/api'])
+  firstState.resolve(stateValue('C:/multi/web', 'MULTI INIT', 'a'.repeat(40)))
+  await renderer.flush()
+
+  // Style should sit above DSH 0.4.0 width handles (z-index: 0).
+  const styleNode = findOne(renderer.tree, (node) => node.type === 'style')
+  assert.match(textContent(styleNode), /\.gm-root\{[^}]*z-index:1/)
+
+  // Switching to changes mode also sends every folder in the environment.
+  const changesTab = findOne(renderer.tree, (node) => node.props?.role === 'tab' && node.props?.['aria-selected'] === false)
+  changesTab.props.onClick()
+  await renderer.flush()
+  const wtReq = requests.find((entry) => entry.kind === 'worktree')
+  assert.ok(wtReq)
+  assert.deepEqual(wtReq.url.searchParams.getAll('root'), ['C:/multi/web', 'C:/multi/api'])
+  wtReq.resolve(worktreeValue('C:/multi/web', []))
+  await renderer.flush()
+
+  // Updating the DSH 0.4.0 environment to add a third folder triggers a fresh request with all three roots.
+  environments = [
+    {
+      environmentId: 'env-1',
+      resources: [
+        { kind: 'dir', path: 'C:/multi/web' },
+        { kind: 'dir', path: 'C:/multi/api' },
+        { kind: 'dir', path: 'C:/multi/shared' },
+      ],
+    },
+  ]
+  for (const listener of envListeners) listener()
+  await renderer.flush()
+  const updatedWt = requests.filter((entry) => entry.kind === 'worktree').at(-1)
+  assert.deepEqual(updatedWt.url.searchParams.getAll('root'), ['C:/multi/web', 'C:/multi/api', 'C:/multi/shared'])
+  renderer.unmount()
+  assert.equal(envListeners.size, 0, 'unmounting should unsubscribe from workspaces.environments')
 })

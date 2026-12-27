@@ -387,7 +387,7 @@ window.__ModuleLoader__.load({
 
     /** 插件样式，随视图渲染。 */
     const STYLE = `
-.gm-root{height:100%;min-height:0;display:flex;flex-direction:column;position:relative;color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;box-sizing:border-box;background:var(--dsw-alias-bg-base)}
+.gm-root{height:100%;min-height:0;display:flex;flex-direction:column;position:relative;z-index:1;color:var(--dsw-alias-label-primary);font-size:var(--dsh-content-font-size-secondary,13px);line-height:1.5;box-sizing:border-box;background:var(--dsw-alias-bg-base)}
 .gm-toolbar{flex:none;position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 10px 4px 20px;flex-wrap:wrap;border-bottom:.5px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
 .gm-heading{flex:none;display:flex;align-items:baseline;gap:10px;max-width:26%;overflow:hidden}
 .gm-heading-text{flex:none;font-size:14px;font-weight:600;white-space:nowrap}
@@ -3233,16 +3233,84 @@ window.__ModuleLoader__.load({
      * @param {(key: string) => string} t 翻译函数。
      * @param {(repo: string, hash: string, file: string) => void} openDiff 打开提交差异页签。
      * @param {(repo: string, scope: string, file: string) => void} openWorktreeDiff 打开工作区差异页签。
+     * @param {() => any} [getWorkspaces] 可选的 DSH 0.4.0 Client workspaces 服务获取器（用于读取多目录环境）。
      */
-    function createView(t, openDiff, openWorktreeDiff) {
+    function createView(t, openDiff, openWorktreeDiff, getWorkspaces) {
       /** 汇总一个仓库四类改动的文件数（不含被搜索过滤掉的文件）。 */
       const changeRepoFiles = (repo) => {
         const count = (list) => (Array.isArray(list) ? list.length : 0)
         return count(repo.conflicted) + count(repo.staged) + count(repo.unstaged) + count(repo.untracked)
       }
+      /** 从 DSH 0.4.0 workspaces.environments 快照中查找指定环境的资源列表。 */
+      const readEnvironmentResources = (environmentId) => {
+        if (typeof environmentId !== 'string' || environmentId === '') return null
+        const environments = getWorkspaces?.()?.environments
+        if (typeof environments?.getSnapshot !== 'function') return null
+        const list = environments.getSnapshot()
+        if (!Array.isArray(list)) return null
+        const match = list.find((item) => item?.environmentId === environmentId)
+        return Array.isArray(match?.resources) ? match.resources : null
+      }
+      /** 把当前工作区的一个或多个根目录追加为 URL 查询参数。 */
+      const appendRootParams = (params, roots) => {
+        for (const root of roots) params.append('root', root)
+        return params
+      }
       /** 所有仓库提交合并成的一条时间线。 */
-      return function GitView({ sessionId, useSessions, inputActions }) {
+      return function GitView({ sessionId, useSessions, useWorkspaces, inputActions }) {
         const cwd = useSessions((sessions) => sessions.byId[sessionId]?.cwd)
+        const defaultEnvironmentId =
+          typeof useWorkspaces === 'function'
+            ? useWorkspaces((snapshot) => {
+                const items = snapshot?.items
+                if (!Array.isArray(items)) return undefined
+                const match = items.find(
+                  (item) => Array.isArray(item?.sessionIds) && item.sessionIds.includes(sessionId),
+                )
+                return typeof match?.defaultEnvironmentId === 'string' && match.defaultEnvironmentId !== ''
+                  ? match.defaultEnvironmentId
+                  : undefined
+              })
+            : undefined
+        const [envResources, setEnvResources] = useState(() => readEnvironmentResources(defaultEnvironmentId))
+
+        useEffect(() => {
+          const sync = () => {
+            const next = readEnvironmentResources(defaultEnvironmentId)
+            setEnvResources((previous) => (previous === next ? previous : next))
+          }
+          sync()
+          const environments = getWorkspaces?.()?.environments
+          if (
+            typeof defaultEnvironmentId !== 'string' ||
+            defaultEnvironmentId === '' ||
+            typeof environments?.subscribe !== 'function'
+          ) {
+            return undefined
+          }
+          return environments.subscribe(sync)
+        }, [defaultEnvironmentId])
+
+        const workspaceKey = (() => {
+          const roots = []
+          const seen = new Set()
+          const add = (candidate) => {
+            if (typeof candidate !== 'string' || candidate === '' || seen.has(candidate)) return
+            seen.add(candidate)
+            roots.push(candidate)
+          }
+          add(cwd)
+          if (Array.isArray(envResources)) {
+            for (const resource of envResources) {
+              if (resource?.kind === 'dir') add(resource.path)
+            }
+          }
+          return roots.join('\0')
+        })()
+        const workspaceRoots = useMemo(
+          () => (workspaceKey === '' ? [] : workspaceKey.split('\0')),
+          [workspaceKey],
+        )
 
         const [allBranches, setAllBranches] = useState(false)
         const [reloadToken, setReloadToken] = useState(0)
@@ -3272,7 +3340,7 @@ window.__ModuleLoader__.load({
         const [changesState, setChangesState] = useState({ status: 'idle', data: null, failure: null, key: '' })
         const [collapsedChangeRepos, setCollapsedChangeRepos] = useState([])
         const [collapsedTreeRepos, setCollapsedTreeRepos] = useState([])
-        const viewKey = `${typeof cwd === 'string' ? cwd : ''}|${allBranches ? 'all' : 'head'}`
+        const viewKey = `${workspaceKey}|${allBranches ? 'all' : 'head'}`
         const listRef = useRef(null)
         const fetchAbortRef = useRef(null)
         const changesAbortRef = useRef(null)
@@ -3289,10 +3357,10 @@ window.__ModuleLoader__.load({
         const lastFocusedRef = useRef(null)
         const refocusAfterFetchRef = useRef(false)
         const viewKeyRef = useRef(viewKey)
-        const workspaceKeyRef = useRef(cwd)
+        const workspaceKeyRef = useRef(workspaceKey)
         // Keep the current view identity available to async callbacks immediately after a render.
         viewKeyRef.current = viewKey
-        workspaceKeyRef.current = cwd
+        workspaceKeyRef.current = workspaceKey
         /** 打开菜单的提交行元素；菜单关闭后把键盘焦点还给它。 */
         const menuTriggerRef = useRef(null)
         /** 当前工作区已加载的仓库名集合，用于校验提交是否属于当前 workspace。 */
@@ -3466,16 +3534,16 @@ window.__ModuleLoader__.load({
           setCollapsedChangeRepos([])
           setCollapsedTreeRepos([])
           setChangesState({ status: 'idle', data: null, failure: null, key: '' })
-          // 菜单属于旧工作区，切换 cwd 后不能继续操作旧的提交。
+          // 菜单属于旧工作区，切换工作区目录后不能继续操作旧的提交。
           setChatMenu(null)
           menuTriggerRef.current = null
-        }, [cwd])
+        }, [workspaceKey])
 
-        // Search and time filters belong to a workspace, so do not carry them into a new cwd.
+        // Search and time filters belong to a workspace, so do not carry them into a new workspace.
         useEffect(() => {
           setQuery('')
           setTimeRange('all')
-        }, [cwd])
+        }, [workspaceKey])
 
         // 菜单关闭后把焦点还给触发它的提交行，避免焦点落到 body。
         useEffect(() => {
@@ -3504,7 +3572,7 @@ window.__ModuleLoader__.load({
 
         useEffect(() => {
           if (mode !== 'history') return undefined
-          if (typeof cwd !== 'string' || cwd === '') {
+          if (workspaceRoots.length === 0) {
             setState({ status: 'no-workspace', data: null, failure: null, key: viewKey })
             return undefined
           }
@@ -3517,11 +3585,13 @@ window.__ModuleLoader__.load({
             failure: null,
             key: slotKey,
           })
-          const params = new URLSearchParams({
-            root: cwd,
-            limit: String(limit),
-            all: allBranches ? '1' : '0',
-          })
+          const params = appendRootParams(
+            new URLSearchParams({
+              limit: String(limit),
+              all: allBranches ? '1' : '0',
+            }),
+            workspaceRoots,
+          )
           fetch(`${STATE_URL}?${params.toString()}`, { signal: controller.signal })
             .then(async (response) => {
               if (!response.ok) throw new Error(await failureMessage(response, t))
@@ -3548,26 +3618,26 @@ window.__ModuleLoader__.load({
               })
             })
           return () => controller.abort()
-        }, [cwd, allBranches, mode, reloadToken, limit])
+        }, [workspaceKey, workspaceRoots, allBranches, mode, reloadToken, limit])
 
-        // 工作区改动只在「改动」模式下请求：切模式或切 cwd 时 abort，并先用缓存渲染。
+        // 工作区改动只在「改动」模式下请求：切模式或切工作区目录时 abort，并先用缓存渲染。
         useEffect(() => {
           if (mode !== 'changes') {
             changesAbortRef.current?.abort()
             changesAbortRef.current = null
             return undefined
           }
-          if (typeof cwd !== 'string' || cwd === '') {
+          if (workspaceRoots.length === 0) {
             setChangesState({ status: 'no-workspace', data: null, failure: null, key: '' })
             return undefined
           }
           const controller = new AbortController()
           changesAbortRef.current?.abort()
           changesAbortRef.current = controller
-          const slotKey = cwd
+          const slotKey = workspaceKey
           const cached = changesCache.get(slotKey)
           setChangesState({ status: 'loading', data: cached ?? null, failure: null, key: slotKey })
-          const params = new URLSearchParams({ root: cwd })
+          const params = appendRootParams(new URLSearchParams(), workspaceRoots)
           fetch(`${WORKTREE_URL}?${params.toString()}`, { signal: controller.signal })
             .then(async (response) => {
               if (!response.ok) throw new Error(await failureMessage(response, t))
@@ -3591,7 +3661,7 @@ window.__ModuleLoader__.load({
               if (changesAbortRef.current === controller) changesAbortRef.current = null
             })
           return () => controller.abort()
-        }, [cwd, mode, reloadToken])
+        }, [workspaceKey, workspaceRoots, mode, reloadToken])
 
         const cacheKey = viewKey
         const data = state.status === 'error'
@@ -3599,7 +3669,7 @@ window.__ModuleLoader__.load({
           : state.key === cacheKey ? state.data ?? stateCache.get(cacheKey) ?? null : stateCache.get(cacheKey) ?? null
         const repos = data?.repos ?? []
 
-        const changesCacheKey = typeof cwd === 'string' ? cwd : ''
+        const changesCacheKey = workspaceKey
         const changesData =
           changesState.status === 'error'
             ? null
@@ -3706,8 +3776,8 @@ window.__ModuleLoader__.load({
 
         /** 详情/展开状态键必须包含仓库真实路径，避免同名仓库跨工作区复用状态。 */
         const getDetailKey = useCallback(
-          (commit) => `${repoPaths.get(commit.repo) ?? cwd ?? commit.repo}:${commit.hash}`,
-          [repoPaths, cwd],
+          (commit) => `${repoPaths.get(commit.repo) ?? workspaceRoots[0] ?? commit.repo}:${commit.hash}`,
+          [repoPaths, workspaceRoots],
         )
 
         const cutoff = useMemo(() => {
@@ -3904,7 +3974,7 @@ window.__ModuleLoader__.load({
                 return response.json()
               })
               .then((payload) => {
-                if (controller.signal.aborted || workspaceKeyRef.current !== cwd) return
+                if (controller.signal.aborted || workspaceKeyRef.current !== workspaceKey) return
                 remember(detailCache, key, payload, DETAIL_CACHE_LIMIT)
                 setDetails((current) =>
                   rememberRecord(current, key, { status: 'ready', data: payload }, DETAIL_CACHE_LIMIT),
@@ -3916,7 +3986,7 @@ window.__ModuleLoader__.load({
                 }
               })
               .catch((error) => {
-                if (controller.signal.aborted || workspaceKeyRef.current !== cwd) return
+                if (controller.signal.aborted || workspaceKeyRef.current !== workspaceKey) return
                 setDetails((current) =>
                   rememberRecord(
                     current,
@@ -3935,7 +4005,7 @@ window.__ModuleLoader__.load({
                 if (detailAbortsRef.current.get(key) === controller) detailAbortsRef.current.delete(key)
               })
           },
-          [repoPaths, details, t, cwd],
+          [repoPaths, details, t, workspaceKey],
         )
 
         const toggleCommit = useCallback(
@@ -3970,8 +4040,8 @@ window.__ModuleLoader__.load({
         )
 
         const runFetch = useCallback((options = {}) => {
-          if (typeof cwd !== 'string' || cwd === '') return
-          const requestWorkspace = cwd
+          if (workspaceRoots.length === 0) return
+          const requestWorkspace = workspaceKey
           fetchAbortRef.current?.abort()
           const controller = new AbortController()
           fetchAbortRef.current = controller
@@ -3979,7 +4049,7 @@ window.__ModuleLoader__.load({
           setFetching(true)
           setFetchReport(null)
           setFetchDetailsOpen(false)
-          const params = new URLSearchParams({ root: cwd })
+          const params = appendRootParams(new URLSearchParams(), workspaceRoots)
           fetch(`${FETCH_URL}?${params.toString()}`, { method: 'POST', signal: controller.signal })
             .then(async (response) => {
               if (!response.ok) throw new Error(await failureMessage(response, t))
@@ -4014,20 +4084,20 @@ window.__ModuleLoader__.load({
               fetchAbortRef.current = null
               setFetching(false)
             })
-        }, [cwd, t])
+        }, [workspaceKey, workspaceRoots, t])
 
         /** 把提交引用插入当前对话输入框；返回是否真正插入成功，供调用方提示。 */
         const attachToChat = useCallback(
           (commit) => {
-            if (typeof cwd !== 'string' || cwd === '') return false
+            if (workspaceRoots.length === 0) return false
             if (typeof commit?.hash !== 'string' || commit.hash === '') return false
             // commit.repo 是工作区相对仓库名；只有当前工作区加载出的仓库才允许插入，
-            // 避免 cwd 切换后把旧 workspace 的提交引用发进新对话。
+            // 避免工作区切换后把旧 workspace 的提交引用发进新对话。
             if (typeof commit?.repo !== 'string' || !knownRepoNamesRef.current.has(commit.repo)) return false
             if (typeof inputActions?.captureInsertion !== 'function' || typeof inputActions?.insertText !== 'function') return false
             return inputActions.insertText(commitReference(commit), inputActions.captureInsertion()) === true
           },
-          [cwd, inputActions],
+          [workspaceRoots, inputActions],
         )
 
         /** 切换视图模式并持久化；刷新页面后仍停留在同一模式。 */
@@ -4069,7 +4139,7 @@ window.__ModuleLoader__.load({
 
         const handleFetchClick = useCallback(() => {
           // 同一工作区确认后 10 分钟内直接拉取；换工作区或过期则重新询问。
-          const confirmedAt = fetchConfirmedRoots.get(cwd) ?? 0
+          const confirmedAt = fetchConfirmedRoots.get(workspaceKey) ?? 0
           if (repos.length === 0 || Date.now() - confirmedAt <= FETCH_CONFIRM_TTL_MS) {
             runFetch()
             return
@@ -4077,7 +4147,7 @@ window.__ModuleLoader__.load({
           lastFocusedRef.current =
             (typeof document === 'undefined' ? null : document.activeElement) ?? fetchButtonElRef.current ?? null
           setConfirmingFetch(true)
-        }, [cwd, repos.length, runFetch])
+        }, [workspaceKey, repos.length, runFetch])
 
         const toolbar = renderToolbarView({
           t,
@@ -4427,6 +4497,9 @@ window.__ModuleLoader__.load({
           ctx.slots.register({ name: 'sidebar.right.pane.tab.title', key: DIFF_ID }, DiffTitle),
         ),
       )
+      /** 读取可选的 DSH 0.4.0 workspaces 服务，用于解析多目录工作区的环境目录列表。 */
+      const getWorkspaces = () => (typeof ctx.get === 'function' ? ctx.get('workspaces', false) : ctx.workspaces)
+
       register('git-multirepo: view', () =>
         ctx.slots.inject('conversation.view', () =>
           ctx.slots.register(
@@ -4436,7 +4509,7 @@ window.__ModuleLoader__.load({
               order: 20,
               label: () => t('view.label'),
             },
-            createView(t, openDiff, openWorktreeDiff),
+            createView(t, openDiff, openWorktreeDiff, getWorkspaces),
           ),
         ),
       )
