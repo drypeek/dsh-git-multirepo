@@ -14,7 +14,7 @@ This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSee
 [![license](https://img.shields.io/github/license/drypeek/dsh-git-multirepo)](https://github.com/drypeek/dsh-git-multirepo/blob/main/LICENSE)
 [![GitHub stars](https://img.shields.io/github/stars/drypeek/dsh-git-multirepo)](https://github.com/drypeek/dsh-git-multirepo/stargazers)
 ![node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
-![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1%2B-blue)
+![dsh](https://img.shields.io/badge/dsh-0.3.0--rc.1%20--%200.4.x-blue)
 ![JavaScript](https://img.shields.io/badge/language-JavaScript-yellow)
 
 ## Features
@@ -24,11 +24,12 @@ This is a third-party plugin for DeepSeek Harness (DSH), not an official DeepSee
 - Filter by repository, date, commit message, author, short hash, or changed file name.
 - Scroll to the bottom of the history (or use **Load more**) to page through older commits; each repository can load up to 500 commits, and the commit graph extends as more arrive.
 - Check for uncommitted work and ahead/behind counts, and fetch updates for several repositories at once.
+- Full support for DSH 0.4.0 multi-folder workspaces: when a workspace includes multiple local folders, commit history, working-tree changes, fetch, and read-only AI tools automatically discover repositories across every configured folder.
 - **Ask the AI about a commit.** Right-click a commit row and choose **Add to chat**; a short reference goes into the chat input. Add your question and send, and the agent can read the commit and its diff using the plugin's read-only tools.
 
 ## Installation
 
-You'll need DSH 0.3.0-rc.1 or newer in the 0.3.x line, Git 2.36 or newer, and a Node.js 20+ runtime.
+You'll need DSH 0.3.0-rc.1 through 0.4.x (including DSH 0.4.0 multi-folder workspaces), Git 2.36 or newer, and a Node.js 20+ runtime.
 
 Install from npm ([dsh-git-multirepo](https://www.npmjs.com/package/dsh-git-multirepo)). In the DSH desktop app, open **Plugins → Add plugin → Install a third-party plugin** and enter `dsh-git-multirepo`, or run:
 

@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.4.0 — 2026-12-27
+
+### Added
+
+- **DSH 0.4.0 multi-folder workspace support.** When a DSH 0.4.0 workspace environment contains multiple local directories, the **Git repos** view subscribes to `workspaces.environments` via `useWorkspaces` and requests every configured folder together; `/api/git-multirepo/state`, `/api/git-multirepo/worktree`, `/api/git-multirepo/fetch`, and the read-only AI tools (`git_multirepo_state`, `git_multirepo_changes`, `git_multirepo_commit`, `git_multirepo_commit_diff`, `git_multirepo_change_diff`) scan and authorize repositories across all directories in the session's workspace environment, with automatic display-name disambiguation when multiple folders share a basename.
+
+### Changed
+
+- **DSH 0.4.0 compatibility.**
+  - Migrated Host workspace boundary checks (`isInsideWorkspace` and agent tool scoping) from the removed `Workspace.path` field to DSH 0.4.0's `Workspace.defaultEnvironmentId` + `ctx.workspaceRegistry.environments` (`get` / `mainDirectory`) and `ctx.workspaceRegistry.resolveBySession(sessionId)`, while preserving backwards compatibility with DSH 0.3.x `workspace.path`.
+  - Updated `engines.dsh` to `>=0.3.0-rc.1 <0.5.0-0` so the plugin installs and activates cleanly on DSH 0.4.0 (including prereleases such as `0.4.0-rc.1`) as well as DSH 0.3.x.
+  - Added `z-index: 1` to `.gm-root` so the full-bleed Git view stays above DSH 0.4.0's conversation width-handle gutters (`z-index: 0`).
+
 ## 0.3.0 — 2026-12-14
 
 ### Added
